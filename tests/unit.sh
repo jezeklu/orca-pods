@@ -765,6 +765,12 @@ ok "uninstall: removes the image after the containers" "$(cat "$tmp/un.log")" "t
 pod rmi -af"
 case "$out" in "Service and image removed, data in "*) r=ok ;; *) r=bad ;; esac; ok "uninstall: says the image is gone" "$r" ok
 
+# rename still names a device, with a warning.
+out=$(PODS_SOURCED=1 sh -c '. ./op-server.sh; set +e
+  require_user() { :; }; prepare_store() { :; }; rename_device() { echo "device $*"; }; main rename 1a2b laptop' 2>&1)
+ok "rename: still names a device" "$out" "WARNING: rename is now rename-device.
+device 1a2b laptop"
+
 # Every DEPRECATED(<id>) comment has an entry in DEPRECATED.md and every entry still a comment.
 marked=$(grep -rhoE --exclude-dir=.git --exclude-dir=dist --exclude-dir=.local --exclude=DEPRECATED.md \
   'DEPRECATED\([a-z0-9-]+\)' . | sed 's/^DEPRECATED(\(.*\))$/\1/' | sort -u)

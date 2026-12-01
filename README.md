@@ -208,8 +208,8 @@ A local Orca on the same host pairs with the `127.0.0.1` code. Orca warns that t
 `op-server status` lists the paired devices with their id, when they were last seen and how they connected: via the host port (the local Orca) or via Tailscale. Orca names every device `CLI <date>` and keeps no address or host name, so give each a name after pairing:
 
 ```sh
-op-server rename 1a2b laptop     # id or its first characters, from status
-op-server unpair 1a2b            # revoke it, its pairing code stops working
+op-server rename-device 1a2b laptop  # id or its first characters, from status
+op-server unpair 1a2b               # revoke it, its pairing code stops working
 ```
 
 Both restart Orca for a moment, open terminals in the container keep running.

@@ -660,7 +660,7 @@ unpair() {
 
 rename_device() {
   require_running
-  [ -n "${2:-}" ] || { echo "Usage: $prog rename <device id from $prog status> <name>" >&2; exit 1; }
+  [ -n "${2:-}" ] || { echo "Usage: $prog rename-device <device id from $prog status> <name>" >&2; exit 1; }
   pod exec --user dev orca-pods-server orca-devices rename "$1" "$2"
 }
 
@@ -1229,7 +1229,8 @@ Running
 Devices
   pair [--mobile]     Print pairing codes for the local port and Tailscale.
   unpair ID           Revoke a paired device. IDs are in status.
-  rename ID NAME      Name a paired device.
+  rename-device ID NAME
+                      Name a paired device.
 
 Updates
   update [--yes]      Pull a new image, update PODS_RUNTIMES and PODS_TOOLS,
@@ -1405,6 +1406,12 @@ require_default() { # command
 }
 
 main() {
+  # DEPRECATED(rename-device): the name before v0.4.0, too close to rename-instance.
+  if [ "${1:-}" = rename ]; then
+    echo "WARNING: rename is now rename-device." >&2
+    shift
+    set -- rename-device "$@"
+  fi
   # --yes right after update, restart or orca-update skips the question before all instances.
   ASSUME_YES=0
   case "${1:-} ${2:-}" in
@@ -1419,7 +1426,7 @@ main() {
     doctor) doctor_cmd; return ;;
     packages|self-update|version|create|instances)
       [ -z "$SELECTED" ] || { echo "$1 takes no -i, it is not about one instance." >&2; exit 1; } ;;
-    install|uninstall|start|stop|cleanup|restart|status|login|shell|pair|unpair|rename|update|orca-update|test)
+    install|uninstall|start|stop|cleanup|restart|status|login|shell|pair|unpair|rename-device|update|orca-update|test)
       require_default "$1" ;;
   esac
   [ "${1:-}" != packages ] || { packages_cmd "$SERVER_PACKAGES"; return; }
@@ -1438,7 +1445,7 @@ main() {
     shell) shift; server_shell "$@" ;;
     pair) shift; pairing "$@" ;;
     unpair) shift; unpair "$@" ;;
-    rename) shift; rename_device "$@" ;;
+    rename-device) shift; rename_device "$@" ;;
     update) update_all ;;
     orca-update) shift; orca_update "$@" ;;
     self-update) self_update ;;
