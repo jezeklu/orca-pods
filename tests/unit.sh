@@ -515,6 +515,13 @@ ok "git: no terminal: nothing copied" "$(cat "$tmp/srv3.gitconfig" 2>/dev/null)"
 printf '[user]\n\tname = Example User\n\temail = example-user@example.com\n' >"$tmp/srv3.gitconfig"
 out=$(gitrun "$tmp/host.gitconfig" "$tmp/srv3.gitconfig" 'git_setup' </dev/null)
 ok "git: no terminal, identity set: kept" "$out" "Git in the server: Example User <example-user@example.com>, sections: sections"
+mkdir -p "$tmp/gd/server/podman"
+out=$(PODS_STORE=$tmp/gd gitrun /dev/null "$tmp/srv2.gitconfig" 'podman() { :; }; server_doctor() { :; }; running() { :; }; doctor_cmd')
+case "$out" in *"WARNING: git in the server has no user.name or user.email"*) r=ok ;; *) r=bad ;; esac
+ok "git: doctor warns about a running server without an email" "$r" ok
+out=$(PODS_STORE=$tmp/gd gitrun /dev/null "$tmp/srv3.gitconfig" 'podman() { :; }; server_doctor() { :; }; running() { :; }; doctor_cmd')
+ok "git: doctor is quiet when git can commit" "$out" ""
+ok "git: status checks git" "$(sed -n '/^show_status() {/,/^}/p' op-server.sh | grep -c '^  git_identity_check$')" 1
 ok "git: what dev wrote loses its control characters" "$(printf 'a\033]0;x\007b\tc\n' | gitrun /dev/null /dev/null 'printable')" "a]0;xbc"
 
 # prepare_dirs runs as root of the user namespace in a home that dev controls, so it follows no link.

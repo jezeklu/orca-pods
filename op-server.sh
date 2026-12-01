@@ -180,6 +180,14 @@ server_doctor() {
   return "$bad"
 }
 
+# A running server also tells whether its git can commit, install does that check on its own.
+doctor_cmd() {
+  bad=0
+  server_doctor || bad=1
+  if command -v podman >/dev/null && [ -d "$STORE/podman" ] && running; then git_identity_check; fi
+  return "$bad"
+}
+
 # Read access for dev only, the default ACL covers files added later.
 # setfacl -R does not follow symlinks, a link in there grants nothing.
 grant_secrets() {
@@ -418,6 +426,7 @@ show_status() {
   if ! running; then echo "The server is not running."; return 1; fi
   echo "Server running on 127.0.0.1:$PORT."
   proc_warning
+  git_identity_check
   echo "Tailscale: $(tailscale_state || true)"
   orca_versions
   ! image_outdated || echo "Image: a newer one is available, it may carry security updates: $prog update"
@@ -1012,7 +1021,7 @@ USAGE
 main() {
   case "${1:-}" in
     ""|help|-h|--help) usage; return ;;
-    doctor) server_doctor; return ;;
+    doctor) doctor_cmd; return ;;
     packages) packages_cmd "$SERVER_PACKAGES"; return ;;
   esac
   require_user
