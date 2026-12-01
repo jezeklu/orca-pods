@@ -265,14 +265,15 @@ os_family() {
   echo unknown
 }
 
+# Arguments: extra packages the role needs, the same name on every distribution.
 packages_cmd() {
   extra=${1:-}
   case "$(os_family)" in
-    arch) echo "sudo pacman -S --needed podman passt nftables acl $extra" ;;
-    fedora) echo "sudo dnf install podman passt nftables acl $extra" ;;
+    arch) echo "sudo pacman -S --needed podman passt nftables acl iproute2 curl openssh $extra" ;;
+    fedora) echo "sudo dnf install podman passt nftables acl iproute curl openssh $extra" ;;
     # dbus-user-session: without it Debian has no user session bus and Podman cannot create cgroups.
-    debian) echo "sudo apt install podman passt nftables acl uidmap dbus-user-session $extra" ;;
-    *) echo "Install: podman, passt, nftables, acl $extra" ;;
+    debian) echo "sudo apt install podman passt nftables acl iproute2 curl openssh-client uidmap dbus-user-session $extra" ;;
+    *) echo "Install: podman, passt, nftables, acl, iproute2, curl, ssh-keygen $extra" ;;
   esac
 }
 
@@ -280,10 +281,12 @@ version_ok() {
   [ "$(printf '%s\n%s\n' "$MIN_PODMAN" "$1" | sort -V | head -n 1)" = "$MIN_PODMAN" ]
 }
 
+# Programs the host runs for the role, beyond the base system (coreutils, awk, sed, util-linux).
+# ip reads the host addresses for the firewall, curl and ssh-keygen fetch and verify a self-update.
 # Arguments: extra tools the role needs.
 doctor() {
   bad=0
-  for tool in podman pasta nft setfacl getfacl "$@"; do
+  for tool in podman pasta nft setfacl getfacl ip curl ssh-keygen "$@"; do
     if ! command -v "$tool" >/dev/null; then
       echo "FAIL  missing $tool"
       bad=1

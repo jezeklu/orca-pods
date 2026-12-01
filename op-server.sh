@@ -159,10 +159,15 @@ nested_live_map() {
   return 1
 }
 
+# git copies the git settings of the host at install, systemctl and loginctl run the unit.
+SERVER_TOOLS="git systemctl loginctl"
+SERVER_PACKAGES="git systemd"
+
 # The shared doctor stays as it is, the client and other roles call it too.
 server_doctor() {
   bad=0
-  doctor || bad=1
+  # shellcheck disable=SC2086 # list of tools
+  doctor $SERVER_TOOLS || bad=1
   [ "$CONTAINERS" = 1 ] || return "$bad"
   if nested_ids_files; then
     require_user
@@ -634,6 +639,8 @@ nested_ids_check() {
 # Runs on throwaway directories. The positive check switches the firewall off, so no data may be in reach.
 run_tests() {
   url=${1:-}; ctl=""
+  # Only the tests serve files from the host, so doctor does not ask for it.
+  command -v python3 >/dev/null || { echo "The isolation tests need python3." >&2; exit 1; }
   nested_note
   if [ -n "$url" ]; then
     host=${url#*://}; host=${host%%/*}
@@ -849,7 +856,7 @@ main() {
   case "${1:-}" in
     ""|help|-h|--help) usage; return ;;
     doctor) server_doctor; return ;;
-    packages) packages_cmd; return ;;
+    packages) packages_cmd "$SERVER_PACKAGES"; return ;;
   esac
   require_user
   prepare_store

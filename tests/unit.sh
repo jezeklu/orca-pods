@@ -28,7 +28,37 @@ ok "unknown" "$(osr 'ID=gentoo')" unknown
 OS_RELEASE=$tmp/os; export OS_RELEASE
 printf 'ID=ubuntu\n' >"$tmp/os"
 case "$(packages_cmd gocryptfs)" in "sudo apt install "*uidmap*gocryptfs*) r=ok ;; *) r=bad ;; esac; ok "ubuntu packages" "$r" ok
+for id in arch fedora debian; do
+  printf 'ID=%s\n' "$id" >"$tmp/os"
+  case "$(PODS_SOURCED=1 sh -c '. ./op-server.sh; main packages')" in
+    *iproute*curl*openssh*" git systemd") r=ok ;; *) r=bad ;; esac; ok "$id: server packages" "$r" ok
+done
 unset OS_RELEASE
+
+# doctor checks every program the host runs for the role, also the ones a plain start does not need.
+# Only the base system and stand-ins on the PATH, set after loading, which adds the sbin folders.
+# A tool of this machine cannot hide a gap.
+mkdir -p "$tmp/doctor-bin"
+for t in awk grep id dirname readlink sort head tail cat sed tr mkdir; do
+  ln -sf "$(command -v "$t")" "$tmp/doctor-bin/$t"
+done
+for t in podman pasta nft setfacl getfacl ip curl ssh-keygen git systemctl loginctl gocryptfs; do
+  ln -sf "$(command -v true)" "$tmp/doctor-bin/$t"
+done
+doctor_out() { # role, tool to leave out
+  rm -f "$tmp/doctor-bin/$2"
+  DB=$tmp/doctor-bin PODS_SOURCED=1 sh -c ". ./op-$1.sh; PATH=\$DB; main doctor" 2>&1
+  ln -sf "$(command -v true)" "$tmp/doctor-bin/$2"
+}
+for t in ip curl ssh-keygen git systemctl loginctl; do
+  case "$(doctor_out server "$t")" in *"FAIL  missing $t"*) r=ok ;; *) r=bad ;; esac; ok "server doctor: missing $t" "$r" ok
+done
+for t in ip curl ssh-keygen gocryptfs; do
+  case "$(doctor_out client "$t")" in *"FAIL  missing $t"*) r=ok ;; *) r=bad ;; esac; ok "client doctor: missing $t" "$r" ok
+done
+case "$(doctor_out client git)" in *"missing git"*) r=bad ;; *) r=ok ;; esac; ok "client doctor: git not needed" "$r" ok
+out=$(DB=$tmp/doctor-bin PODS_SOURCED=1 sh -c '. ./op-server.sh; PATH=$DB; run_tests' 2>&1)
+ok "test: needs python3" "$?:$out" "1:The isolation tests need python3."
 
 ok "instance path" "$STORE" "$tmp/store/client"
 ok "instance runroot" "$RUNROOT" "/run/user/$(id -u)/orca-pods-client"
