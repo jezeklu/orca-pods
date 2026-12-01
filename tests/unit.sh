@@ -703,7 +703,7 @@ ok "instances: stopped row" "$(row 0 '' | awk '{ print $3, $4 }')" "stopped -"
 
 # doctor across instances: a port twice and missing settings fail.
 out=$(cr instances_doctor); rc=$?
-ok "doctor: missing settings fail" "$rc:$out" "1:FAIL  instance gone: its settings $cx/config/orca-pods/gone.env are missing. Remove it: sh -i gone uninstall"
+ok "doctor: missing settings fail" "$rc:$out" "1:FAIL  instance gone: its settings $cx/config/orca-pods/gone.env are missing. Remove it: PODS_CONFIG=/dev/null PODS_INSTANCE=gone sh uninstall"
 rm -f "$cx/config/systemd/user/orca-pods-gone.service"
 ok "doctor: distinct ports pass" "$(cr instances_doctor; echo "rc=$?")" "rc=0"
 cunit dup "$cx/config/orca-pods/work.env"
@@ -786,7 +786,23 @@ out=$(L=$tmp/un.log PODS_SOURCED=1 sh -c '. ./op-server.sh; set +e
   systemctl() { :; }; teardown() { echo teardown >>"$L"; }; pod() { echo "pod $*" >>"$L"; }; uninstall_server' 2>&1)
 ok "uninstall: removes the image after the containers" "$(cat "$tmp/un.log")" "teardown
 pod rmi -af"
-case "$out" in "Service and image removed, data in "*) r=ok ;; *) r=bad ;; esac; ok "uninstall: says the image is gone" "$r" ok
+case "$out" in "Service and image removed."*) r=ok ;; *) r=bad ;; esac; ok "uninstall: says the image is gone" "$r" ok
+# What uninstall keeps, with the commands to delete it. Shared secrets stay out of them.
+ux=$tmp/ux
+mkdir -p "$ux/config/orca-pods" "$ux/config/systemd/user" "$ux/data/orca-pods/old/home" "$ux/data/orca-pods/secrets"
+for n in old gh; do printf 'PODS_SECRETS_DIR="%s"\n' "$ux/data/orca-pods/secrets" >"$ux/config/orca-pods/$n.env"; done
+printf '[Service]\nEnvironment=PODS_CONFIG=%s\nEnvironment=PODS_INSTANCE=gh\n' "$ux/config/orca-pods/gh.env" \
+  >"$ux/config/systemd/user/orca-pods-gh.service"
+kept() {
+  XDG_CONFIG_HOME=$ux/config XDG_DATA_HOME=$ux/data PODS_SOURCED=1 sh -c '
+    unset PODS_CONFIG PODS_INSTANCE PODS_STORE; . ./op-server.sh; set +e; kept_after_uninstall' sh -i old 2>&1
+}
+ok "uninstall: names what it kept" "$(kept)" "Kept for a new install. Delete by hand if instance old should go:
+  settings  rm \"$ux/config/orca-pods/old.env\"
+  data      podman unshare rm -rf \"$ux/data/orca-pods/old\"
+  secrets   $ux/data/orca-pods/secrets is used by gh too, keep it."
+rm "$ux/config/systemd/user/orca-pods-gh.service"
+ok "uninstall: secrets of its own can go" "$(kept | tail -n 1)" "  secrets   rm -rf \"$ux/data/orca-pods/secrets\""
 
 # rename-instance: uninstall, move data, settings and the default secrets folder, fresh image store, install.
 rx=$tmp/rx

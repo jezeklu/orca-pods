@@ -214,7 +214,7 @@ op-server unpair 1a2b               # revoke it, its pairing code stops working
 
 Both restart Orca for a moment, open terminals in the container keep running.
 
-`op-server help` or `op-server` without arguments describes all commands, `op-client help` those of the client. `op-server uninstall` removes the service and the image of the instance and keeps the data, so the next `install` pulls the image again. When the distribution does not allow start at boot without `sudo`, `install` prints the `loginctl enable-linger` command.
+`op-server help` or `op-server` without arguments describes all commands, `op-client help` those of the client. `op-server uninstall` removes the service and the image of the instance. It keeps the settings, the data and the secrets folder for a new install, and prints the commands that delete them, leaving out a secrets folder another instance uses. When the distribution does not allow start at boot without `sudo`, `install` prints the `loginctl enable-linger` command.
 
 ### Configuration
 

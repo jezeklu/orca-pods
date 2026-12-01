@@ -384,7 +384,8 @@ instances_doctor() {
     failed=0
     while read -r name config; do
       [ -f "$config" ] && continue
-      echo "FAIL  instance $name: its settings $config are missing. Remove it: $prog -i $name uninstall"
+      # -i needs the settings, so the hint names the instance the way its unit does.
+      echo "FAIL  instance $name: its settings $config are missing. Remove it: PODS_CONFIG=/dev/null PODS_INSTANCE=$name ${0##*/} uninstall"
       failed=1
     done
     exit "$failed"
@@ -958,7 +959,28 @@ uninstall_server() {
   teardown
   # Every instance has its own image store, so this removes no image another instance uses.
   pod rmi -af >/dev/null 2>&1 || echo "WARNING: could not remove the image, it stays in $STORE/podman." >&2
-  echo "Service and image removed, data in $STORE kept. Delete it by hand if needed."
+  echo "Service and image removed."
+  kept_after_uninstall
+}
+
+# What uninstall keeps, so the instance can come back, and how to delete it when it should go.
+# Secrets that another instance uses stay out of the commands.
+kept_after_uninstall() {
+  [ -f "$CONFIG" ] || [ -d "$STORE" ] || [ -d "$SECRETS" ] || return 0
+  echo "Kept for a new install. Delete by hand if instance $INSTANCE should go:"
+  [ ! -f "$CONFIG" ] || echo "  settings  rm \"$CONFIG\""
+  [ ! -d "$STORE" ] || echo "  data      podman unshare rm -rf \"$STORE\""
+  [ -n "$SECRETS" ] && [ -d "$SECRETS" ] || return 0
+  real=$(readlink -m "$SECRETS")
+  users=$(installed_instances | while read -r name config; do
+    other=$(instance_secrets "$config")
+    [ -z "$other" ] || [ "$(readlink -m "$other")" != "$real" ] || printf '%s\n' "$name"
+  done | paste -sd, - | sed 's/,/, /g')
+  if [ -n "$users" ]; then
+    echo "  secrets   $SECRETS is used by $users too, keep it."
+  else
+    echo "  secrets   rm -rf \"$SECRETS\""
+  fi
 }
 
 FAILS=0
