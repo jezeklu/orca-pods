@@ -54,7 +54,9 @@ RUN curl -fsSLo /usr/share/keyrings/githubcli-archive-keyring.gpg \
     && npm install -g --prefix /usr/local pnpm @anthropic-ai/claude-code @openai/codex opencode-ai \
     && npx -y playwright install-deps chromium \
     && rm -rf /var/lib/apt/lists/* /tmp/* /root/.npm /root/.cache \
-    && mkdir -p /etc/orca-pods /secrets && touch /etc/orca-pods/host.gitconfig \
+    && mkdir -p /secrets \
+    # DEPRECATED(host-gitconfig): scripts before v0.4.0 mount ~/.gitconfig of the host here, see DEPRECATED.md.
+    && mkdir -p /etc/orca-pods && touch /etc/orca-pods/host.gitconfig \
     && echo 'eval "$(mise activate bash)"' >> /etc/bash.bashrc \
     # Containers inside the server run without no-new-privileges, so no file may be setuid or setgid.
     # newuidmap and newgidmap get file capabilities instead.

@@ -28,7 +28,37 @@ ok "unknown" "$(osr 'ID=gentoo')" unknown
 OS_RELEASE=$tmp/os; export OS_RELEASE
 printf 'ID=ubuntu\n' >"$tmp/os"
 case "$(packages_cmd gocryptfs)" in "sudo apt install "*uidmap*gocryptfs*) r=ok ;; *) r=bad ;; esac; ok "ubuntu packages" "$r" ok
+for id in arch fedora debian; do
+  printf 'ID=%s\n' "$id" >"$tmp/os"
+  case "$(PODS_SOURCED=1 sh -c '. ./op-server.sh; main packages')" in
+    *iproute*curl*openssh*" git systemd") r=ok ;; *) r=bad ;; esac; ok "$id: server packages" "$r" ok
+done
 unset OS_RELEASE
+
+# doctor checks every program the host runs for the role, also the ones a plain start does not need.
+# Only the base system and stand-ins on the PATH, set after loading, which adds the sbin folders.
+# A tool of this machine cannot hide a gap.
+mkdir -p "$tmp/doctor-bin"
+for t in awk grep id dirname readlink sort head tail cat sed tr mkdir; do
+  ln -sf "$(command -v "$t")" "$tmp/doctor-bin/$t"
+done
+for t in podman pasta nft setfacl getfacl ip curl ssh-keygen git systemctl loginctl gocryptfs; do
+  ln -sf "$(command -v true)" "$tmp/doctor-bin/$t"
+done
+doctor_out() { # role, tool to leave out
+  rm -f "$tmp/doctor-bin/$2"
+  DB=$tmp/doctor-bin PODS_SOURCED=1 sh -c ". ./op-$1.sh; PATH=\$DB; main doctor" 2>&1
+  ln -sf "$(command -v true)" "$tmp/doctor-bin/$2"
+}
+for t in ip curl ssh-keygen git systemctl loginctl; do
+  case "$(doctor_out server "$t")" in *"FAIL  missing $t"*) r=ok ;; *) r=bad ;; esac; ok "server doctor: missing $t" "$r" ok
+done
+for t in ip curl ssh-keygen gocryptfs; do
+  case "$(doctor_out client "$t")" in *"FAIL  missing $t"*) r=ok ;; *) r=bad ;; esac; ok "client doctor: missing $t" "$r" ok
+done
+case "$(doctor_out client git)" in *"missing git"*) r=bad ;; *) r=ok ;; esac; ok "client doctor: git not needed" "$r" ok
+out=$(DB=$tmp/doctor-bin PODS_SOURCED=1 sh -c '. ./op-server.sh; PATH=$DB; run_tests' 2>&1)
+ok "test: needs python3" "$?:$out" "1:The isolation tests need python3."
 
 ok "instance path" "$STORE" "$tmp/store/client"
 ok "instance runroot" "$RUNROOT" "/run/user/$(id -u)/orca-pods-client"
@@ -390,6 +420,129 @@ ACL_LOG=$acl_log ACL_DIR=$tmp PODS_SOURCED=1 sh -c '. ./op-client.sh; set +e
 ok "client: no UID, share_audio fails" $? 1
 ok "no ACL set without a UID" "$(cat "$acl_log")" ""
 ok "client: every ACL checks the UID" "$(grep -n 'setfacl.*\$(dev_host_uid)' op-client.sh op-server.sh)" ""
+
+# The git settings are copied into the container home at install, no git config of the host is mounted.
+ok "no git config of the host mounted" "$(grep -n -e '\.gitconfig:' -e 'HOME/\.gitconfig' op-server.sh op-client.sh lib/common.sh dev.sh)" ""
+
+# Copying git settings at install. The host config and the one of dev in the server are files of
+# the test, and writing runs the same code the server runs.
+gitrun() { # host-config server-config shell-code, answers on stdin
+  GIT_CONFIG_GLOBAL=$1 SRV=$2 PODS_SOURCED=1 sh -c '. ./op-server.sh; set +e
+    server_git_put() { GIT_CONFIG_GLOBAL=$SRV bash -c "$GIT_PUT" bash "$1"; }
+    server_git_get() { GIT_CONFIG_GLOBAL=$SRV git config --global --get "$1" 2>/dev/null | printable; }
+    server_git_sections() { echo sections; }
+    '"$3" 2>&1
+}
+srv() { git config --file "$tmp/srv.gitconfig" "$@"; }
+for k in credential.helper credential.https://example.com.username include.path includeif.gitdir:~/w/.path \
+  url.git@github.com:.insteadof http.extraheader http.https://example.com.proxy gpg.program sendemail.smtppass \
+  commit.gpgsign tag.gpgsign user.signingkey core.sshcommand core.hookspath; do
+  gitrun /dev/null /dev/null "git_skipped '$k'" >/dev/null; ok "git: $k never copied" $? 0
+done
+for k in user.name user.email alias.co core.pager pull.rebase init.defaultbranch; do
+  gitrun /dev/null /dev/null "git_skipped '$k'" >/dev/null; ok "git: $k offered" $? 1
+done
+
+cat >"$tmp/host.gitconfig" <<'EOF'
+[user]
+	name = Example User
+	email = example-user@example.com
+	signingkey = ABC
+[alias]
+	co = checkout
+	ml = "!f() { echo \"a\nb\"; }; f"
+	q = "say \"hi\" \\ # ; x"
+[core]
+	pager = less -R
+	sshCommand = ssh -i /home/example-user/.ssh/key
+	quotepath
+	fsync =
+[credential]
+	helper = store
+[url "git@github.com:"]
+	insteadOf = https://github.com/
+[include]
+	path = /nonexistent/example.gitconfig
+[pull]
+	rebase = true
+[push]
+	default = current
+[safe]
+	directory = /a
+EOF
+chmod 600 "$tmp/host.gitconfig"
+printf '[alias]\n\tco = old\n[init]\n\tdefaultBranch = main\n' >"$tmp/srv.gitconfig"
+out=$(printf 'y\ny\nmaybe\ny\nn\nq\n' | gitrun "$tmp/host.gitconfig" "$tmp/srv.gitconfig" 'git_offer "$SRV.keys"; git_write "$SRV.keys"')
+case "$out" in *"Never copied"*credential.helper*url.git@github.com:.insteadof*include.path*) r=ok ;; *) r=bad ;; esac
+ok "git: the skipped keys are listed" "$r" ok
+case "$out" in *'[url "git@github.com:"]'*|*"[credential]"*|*"[safe]"*) r=bad ;; *) r=ok ;; esac
+ok "git: no skipped section offered, none after quit" "$r" ok
+case "$out" in *'  ml = !f() { echo "a\nb"; }; f'*) r=ok ;; *) r=bad ;; esac
+ok "git: a newline in a value is shown escaped" "$r" ok
+ok "git: copied count" "$(printf '%s\n' "$out" | tail -n 1)" "Copied 8 git settings into the server."
+ok "git: user.name" "$(srv --get user.name)" "Example User"
+ok "git: user.email" "$(srv --get user.email)" "example-user@example.com"
+ok "git: a value with a newline" "$(srv --get alias.ml)" "$(GIT_CONFIG_GLOBAL=$tmp/host.gitconfig git config --global --get alias.ml)"
+ok "git: a value with quotes, backslash, # and ;" "$(srv --get alias.q)" 'say "hi" \ # ; x'
+ok "git: a copied key replaces its old value" "$(srv --get-all alias.co)" checkout
+ok "git: a key without = stays true" "$(srv --type=bool --get core.quotepath)" true
+ok "git: an empty value stays false" "$(srv --type=bool --get core.fsync)" false
+ok "git: other keys of the server stay" "$(srv --get init.defaultbranch)" main
+ok "git: skipped keys stay out" "$(srv --get user.signingkey; srv --get core.sshcommand; srv --get credential.helper)" ""
+ok "git: declined and unasked sections stay out" "$(srv --get pull.rebase; srv --get push.default; srv --get safe.directory)" ""
+printf 'y\ny\ny\ny\ny\ny\n' | gitrun "$tmp/host.gitconfig" "$tmp/srv.gitconfig" 'git_offer "$SRV.keys"; git_write "$SRV.keys"' >/dev/null
+ok "git: copying again adds no duplicates" "$(srv --get-all alias.co; srv --get-all safe.directory)" "checkout
+/a"
+
+rm -f "$tmp/srv.gitconfig"
+out=$(printf 'y\n' | gitrun "$tmp/host.gitconfig" "$tmp/srv.gitconfig" 'git_offer "$SRV.keys"; git_write "$SRV.keys"')
+ok "git: the end of the answers writes what was confirmed" "$(srv --get user.name; srv --get alias.co)" "Example User"
+out=$(gitrun "$tmp/none.gitconfig" "$tmp/srv2.gitconfig" 'git_offer "$SRV.keys"; git_write "$SRV.keys"' </dev/null)
+ok "git: no config on the host" "$out" "No git settings on this host to copy.
+Copied 0 git settings into the server."
+out=$(printf '\n' | gitrun /dev/null "$tmp/srv2.gitconfig" 'git_ask user.name "name: "')
+case "$out" in *"WARNING: no user.name"*) r=ok ;; *) r=bad ;; esac; ok "git: an empty name warns" "$r" ok
+ok "git: an empty name is not written" "$(git config --file "$tmp/srv2.gitconfig" --get user.name)" ""
+printf 'Example "User" \\ x\n' | gitrun /dev/null "$tmp/srv2.gitconfig" 'git_ask user.name "name: "' >/dev/null
+ok "git: a typed name" "$(git config --file "$tmp/srv2.gitconfig" --get user.name)" 'Example "User" \ x'
+
+# Without a terminal install asks nothing: it shows what the server has, or warns.
+rm -f "$tmp/srv3.gitconfig"
+out=$(gitrun "$tmp/host.gitconfig" "$tmp/srv3.gitconfig" 'git_setup' </dev/null)
+case "$out" in "WARNING: git in the server has no user.name or user.email"*) r=ok ;; *) r=bad ;; esac
+ok "git: no terminal, no identity: a warning" "$r" ok
+ok "git: no terminal: nothing copied" "$(cat "$tmp/srv3.gitconfig" 2>/dev/null)" ""
+printf '[user]\n\tname = Example User\n\temail = example-user@example.com\n' >"$tmp/srv3.gitconfig"
+out=$(gitrun "$tmp/host.gitconfig" "$tmp/srv3.gitconfig" 'git_setup' </dev/null)
+ok "git: no terminal, identity set: kept" "$out" "Git in the server: Example User <example-user@example.com>, sections: sections"
+mkdir -p "$tmp/gd/server/podman"
+out=$(PODS_STORE=$tmp/gd gitrun /dev/null "$tmp/srv2.gitconfig" 'podman() { :; }; server_doctor() { :; }; running() { :; }; doctor_cmd')
+case "$out" in *"WARNING: git in the server has no user.name or user.email"*) r=ok ;; *) r=bad ;; esac
+ok "git: doctor warns about a running server without an email" "$r" ok
+out=$(PODS_STORE=$tmp/gd gitrun /dev/null "$tmp/srv3.gitconfig" 'podman() { :; }; server_doctor() { :; }; running() { :; }; doctor_cmd')
+ok "git: doctor is quiet when git can commit" "$out" ""
+ok "git: status checks git" "$(sed -n '/^show_status() {/,/^}/p' op-server.sh | grep -c '^  git_identity_check$')" 1
+# Every DEPRECATED(<id>) comment has an entry in DEPRECATED.md and every entry still a comment.
+marked=$(grep -rhoE --exclude-dir=.git --exclude-dir=dist --exclude-dir=.local --exclude=DEPRECATED.md \
+  'DEPRECATED\([a-z0-9-]+\)' . | sed 's/^DEPRECATED(\(.*\))$/\1/' | sort -u)
+listed=$(sed -n 's/^| `\([a-z0-9-]*\)` |.*/\1/p' DEPRECATED.md | sort -u)
+ok "deprecated: comments and entries match" "$marked" "$listed"
+ok "deprecated: every entry has a valid id" "$(printf '%s' "$listed" | grep -c .)" "$(grep -c '^| `' DEPRECATED.md)"
+
+# After install only the steps still missing: login unless Tailscale runs, pair unless a device is paired.
+next_of() { # tailscale-state orca-devices-output
+  TS=$1 DEV=$2 PODS_SOURCED=1 sh -c '. ./op-server.sh; set +e; prog=op-server
+    tailscale_state() { echo "$TS"; }
+    pod() { [ -n "$DEV" ] || return 1; printf "%s\n" "$DEV"; }
+    install_next'
+}
+paired="978c2014  laptop  paired 2026-12-01 08:38 UTC"
+ok "install: fresh server" "$(next_of NeedsLogin 'No paired devices.')" "Done. Next: op-server login and op-server pair"
+ok "install: logged in, nothing paired" "$(next_of Running 'No paired devices.')" "Done. Next: op-server pair"
+ok "install: paired, not logged in" "$(next_of NeedsLogin "$paired")" "Done. Next: op-server login"
+ok "install: a server in use" "$(next_of Running "$paired")" "Done."
+ok "install: devices unknown, pair suggested" "$(next_of Running '')" "Done. Next: op-server pair"
+ok "git: what dev wrote loses its control characters" "$(printf 'a\033]0;x\007b\tc\n' | gitrun /dev/null /dev/null 'printable')" "a]0;xbc"
 
 # prepare_dirs runs as root of the user namespace in a home that dev controls, so it follows no link.
 mkdir -p "$tmp/fakebin"

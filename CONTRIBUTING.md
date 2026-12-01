@@ -32,6 +32,10 @@ feat(client): reject a missing Wayland socket early
 docs: describe token setup for organizations
 ```
 
+## Deprecations
+
+Something kept only for compatibility, such as a file in the image that older scripts still use, gets a `DEPRECATED(<id>)` comment where it lives and an entry with the same id in [DEPRECATED.md](DEPRECATED.md): when it was deprecated, why, and when it can go. Removing it removes both. `./test.sh unit` checks that comments and entries match.
+
 ## Tests
 
 Run `./test.sh` before opening a pull request. Changes to the firewall, network options or mounts also need `./test.sh vm`, server changes need `./test.sh server`. See the README for details.

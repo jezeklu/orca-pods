@@ -159,10 +159,15 @@ nested_live_map() {
   return 1
 }
 
+# git copies the git settings of the host at install, systemctl and loginctl run the unit.
+SERVER_TOOLS="git systemctl loginctl"
+SERVER_PACKAGES="git systemd"
+
 # The shared doctor stays as it is, the client and other roles call it too.
 server_doctor() {
   bad=0
-  doctor || bad=1
+  # shellcheck disable=SC2086 # list of tools
+  doctor $SERVER_TOOLS || bad=1
   [ "$CONTAINERS" = 1 ] || return "$bad"
   if nested_ids_files; then
     require_user
@@ -172,6 +177,14 @@ server_doctor() {
     bad=1
   fi
   proc_warning
+  return "$bad"
+}
+
+# A running server also tells whether its git can commit, install does that check on its own.
+doctor_cmd() {
+  bad=0
+  server_doctor || bad=1
+  if command -v podman >/dev/null && [ -d "$STORE/podman" ] && running; then git_identity_check; fi
   return "$bad"
 }
 
@@ -298,10 +311,6 @@ proc_warning() {
   [ "$CONTAINERS" != 1 ] || [ ! -s "$STORE/proc-warning" ] || cat "$STORE/proc-warning" >&2
 }
 
-host_mounts() {
-  [ ! -f "$HOME/.gitconfig" ] || printf '%s\n' "-v" "$HOME/.gitconfig:/etc/orca-pods/host.gitconfig:ro,noexec,nosuid,nodev"
-}
-
 teardown() {
   trap '' INT TERM HUP PIPE
   set +e
@@ -363,11 +372,10 @@ start_server() {
   # Orca tells a stale lock from one held by another machine by the machine id. The image brings its own,
   # so without a fixed one the first start of a new image finds a lock it does not dare to clear.
   [ -s "$STORE/machine-id" ] || { od -An -N16 -tx1 /dev/urandom | tr -d ' \n'; echo; } >"$STORE/machine-id"
-  # shellcheck disable=SC2046 # one option per line, paths without whitespace are checked below
   run_container --mount "type=bind,src=$HOME_DIR,dst=/home/dev" \
     --mount "type=bind,src=$STATE_DIR,dst=/state$state_opts" \
     -v "$STORE/machine-id:/etc/machine-id:ro" -v "$STORE/machine-id:/var/lib/dbus/machine-id:ro" \
-    -v "$SECRETS:/secrets:ro,noexec,nosuid,nodev" $(host_mounts)
+    -v "$SECRETS:/secrets:ro,noexec,nosuid,nodev"
   trap - HUP INT TERM
   [ "$CONTAINERS" != 1 ] || check_proc "$STORE/proc-warning" || { teardown; exit 1; }
   pod exec -d --user dev orca-pods-server orca-serve >/dev/null
@@ -418,6 +426,7 @@ show_status() {
   if ! running; then echo "The server is not running."; return 1; fi
   echo "Server running on 127.0.0.1:$PORT."
   proc_warning
+  git_identity_check
   echo "Tailscale: $(tailscale_state || true)"
   orca_versions
   ! image_outdated || echo "Image: a newer one is available, it may carry security updates: $prog update"
@@ -508,6 +517,165 @@ update_all() {
   orca_versions
 }
 
+# Git settings of the host are copied at install into ~/.gitconfig of dev, the global level, which
+# beats the system file of the image. So some never go in: they would replace the credential helper,
+# the HTTPS rewrite or the unsigned commits of the server, or carry paths, programs or tokens of the host.
+git_skipped() { # key as git config --list prints it, section and name in lowercase
+  case "$1" in
+    credential.*|include.*|includeif.*|url.*|http.*|gpg.*|sendemail.*) return 0 ;;
+    commit.gpgsign|tag.gpgsign|user.signingkey|core.sshcommand|core.hookspath) return 0 ;;
+  esac
+  return 1
+}
+
+# Keys of the global git config of the host, each once. --global follows no include.
+git_host_keys() {
+  git config --global --name-only --list 2>/dev/null | awk '!seen[$0]++'
+}
+
+# The values of one key on the host, each ending in NUL, so a value may hold a newline. A key without
+# "=" means true and an empty value false, so a key with an empty value goes as git reads it, if it is
+# a boolean.
+git_values() { # key
+  if git config --global --get-all -z "$1" | tr '\0' '\036' | awk -v RS='\036' '$0 == "" { e = 1 } END { exit !e }' \
+    && bools=$(git config --global --type=bool --get-all "$1" 2>/dev/null); then
+    printf '%s\n' "$bools" | tr '\n' '\0'
+  else
+    git config --global --get-all -z "$1"
+  fi
+}
+
+git_show() { # key
+  git config --global --get-all -z "$1" | tr '\0' '\036' \
+    | awk -v RS='\036' -v name="${1##*.}" '{ gsub(/\n/, "\\n"); print "  " name " = " $0 }'
+}
+
+git_header() { # section as in a key: name or name.subsection
+  case "$1" in
+    *.*) printf '[%s "%s"]\n' "${1%%.*}" "${1#*.}" ;;
+    *) printf '[%s]\n' "$1" ;;
+  esac
+}
+
+# Section by section, answers on stdin. Only collects the confirmed keys into the file, so quitting
+# leaves nothing half written in the server.
+git_offer() { # file for the confirmed keys
+  : >"$1"
+  keys=$(git_host_keys)
+  if [ -z "$keys" ]; then
+    echo "No git settings on this host to copy."
+    return 0
+  fi
+  skipped="" sections=""
+  while IFS= read -r k <&3; do
+    if git_skipped "$k"; then
+      skipped="$skipped  $k
+"
+    else
+      sections="$sections${k%.*}
+"
+    fi
+  done 3<<KEYS
+$keys
+KEYS
+  if [ -n "$skipped" ]; then
+    echo "Never copied, they would break git in the server or carry paths and tokens of the host:"
+    printf '%s' "$skipped"
+  fi
+  sections=$(printf '%s' "$sections" | awk '!seen[$0]++')
+  while IFS= read -r s <&3; do
+    [ -n "$s" ] || continue
+    echo
+    git_header "$s"
+    section_keys=$(printf '%s\n' "$keys" | while IFS= read -r k; do
+      if [ "${k%.*}" = "$s" ] && ! git_skipped "$k"; then printf '%s\n' "$k"; fi
+    done)
+    printf '%s\n' "$section_keys" | while IFS= read -r k; do git_show "$k"; done
+    while :; do
+      printf 'Copy this section? [y]es, [n]o, [q]uit and write: '
+      read -r answer || answer=q
+      case "$answer" in
+        y|Y) printf '%s\n' "$section_keys" >>"$1"; break ;;
+        n|N) break ;;
+        q|Q) echo; return 0 ;;
+      esac
+    done
+  done 3<<SECTIONS
+$sections
+SECTIONS
+}
+
+# Runs in the server: replaces the values of one key in the git config of dev with the values on
+# stdin, each ending in NUL. Exit code 5 of --unset-all means the key was not there.
+GIT_PUT='rc=0; git config --global --unset-all "$1" || rc=$?
+[ "$rc" -eq 0 ] || [ "$rc" -eq 5 ] || exit 1
+while IFS= read -r -d "" v; do git config --global --add "$1" "$v" || exit 1; done'
+
+server_git_put() { # key, values on stdin
+  pod exec -i --user dev orca-pods-server bash -c "$GIT_PUT" bash "$1"
+}
+
+# What dev wrote may hold escape sequences for the terminal of the host, so control characters go.
+printable() {
+  tr -d '\000-\011\013-\037\177'
+}
+
+server_git_get() { # key
+  pod exec --user dev orca-pods-server git config --global --get "$1" 2>/dev/null | printable
+}
+
+server_git_sections() {
+  pod exec --user dev orca-pods-server git config --global --name-only --list 2>/dev/null \
+    | sed 's/\.[^.]*$//' | awk '!seen[$0]++' | printable | paste -sd' ' -
+}
+
+git_write() { # file with the confirmed keys
+  n=0
+  while IFS= read -r k <&3; do
+    [ -n "$k" ] || continue
+    git_values "$k" | server_git_put "$k" || { echo "Could not copy $k into the server." >&2; return 1; }
+    n=$((n + 1))
+  done 3<"$1"
+  echo "Copied $n git settings into the server."
+}
+
+git_ask() { # key prompt
+  printf '%s' "$2"
+  read -r value || value=""
+  if [ -z "$value" ]; then
+    echo "WARNING: no $1, commits in the server fail until it is set: $prog install" >&2
+    return 0
+  fi
+  printf '%s\0' "$value" | server_git_put "$1"
+}
+
+git_identity_check() {
+  [ -z "$(server_git_get user.name)" ] || [ -z "$(server_git_get user.email)" ] || return 0
+  echo "WARNING: git in the server has no user.name or user.email, commits fail. Set them up: $prog install" >&2
+}
+
+# At install, with the server running: copies git settings of the host into the server, or keeps
+# the ones it has. Asks only on a terminal.
+git_setup() {
+  name=$(server_git_get user.name)
+  email=$(server_git_get user.email)
+  if [ -n "$name" ] && [ -n "$email" ]; then
+    echo "Git in the server: $name <$email>, sections: $(server_git_sections)"
+    [ -t 0 ] || return 0
+    printf 'Reconfigure git in the server? [y/N] '
+    read -r answer || answer=""
+    case "$answer" in y|Y) ;; *) return 0 ;; esac
+  elif [ ! -t 0 ]; then
+    git_identity_check
+    return 0
+  fi
+  list=$(mktemp)
+  git_offer "$list"
+  if ! git_write "$list"; then rm -f "$list"; return 1; fi
+  rm -f "$list"
+  [ -n "$(server_git_get user.name)" ] || git_ask user.name 'Git user.name in the server: '
+  [ -n "$(server_git_get user.email)" ] || git_ask user.email 'Git user.email in the server: '
+}
 
 write_unit() {
   mkdir -p "$(dirname "$UNIT")"
@@ -549,10 +717,24 @@ install_server() {
   # Started by systemd, so it knows the server runs and stops it at shutdown.
   systemctl --user start "orca-pods-$INSTANCE.service"
   pod exec --user dev orca-pods-server orca-update --no-restart
+  # The server runs without git settings too, so the rest of the install still happens.
+  git_setup || echo "WARNING: the git settings were not copied completely. Run again: $prog install" >&2
   if ! loginctl enable-linger "$(id -un)" 2>/dev/null; then
     echo "Start at boot needs sudo here. Run: sudo loginctl enable-linger $(id -un)"
   fi
-  echo "Done. Next: $prog login and $prog pair"
+  install_next
+}
+
+# The steps left after install. A repeated install on a server in use needs none of them.
+# An image without orca-devices counts as unpaired, so the hint errs towards pairing.
+install_next() {
+  next=""
+  [ "$(tailscale_state || true)" = Running ] || next="$prog login"
+  devices=$(pod exec --user dev orca-pods-server orca-devices 2>/dev/null || true)
+  case "$devices" in
+    ""|"No paired devices.") next="${next:+$next and }$prog pair" ;;
+  esac
+  if [ -n "$next" ]; then echo "Done. Next: $next"; else echo "Done."; fi
 }
 
 uninstall_server() {
@@ -634,6 +816,8 @@ nested_ids_check() {
 # Runs on throwaway directories. The positive check switches the firewall off, so no data may be in reach.
 run_tests() {
   url=${1:-}; ctl=""
+  # Only the tests serve files from the host, so doctor does not ask for it.
+  command -v python3 >/dev/null || { echo "The isolation tests need python3." >&2; exit 1; }
   nested_note
   if [ -n "$url" ]; then
     host=${url#*://}; host=${host%%/*}
@@ -678,10 +862,9 @@ run_tests() {
   net_up
   if echo 'table inet orca_pods { broken' | load_fw 2>/dev/null; then report 1 "broken firewall accepted"; else report 0 "broken firewall rejected, the server would not start"; fi
   firewall_rules | load_fw
-  # shellcheck disable=SC2046 # one option per line, as at start
   run_container --mount "type=bind,src=$work/home,dst=/home/dev" \
     --mount "type=bind,src=$work/state,dst=/state$state_opts" \
-    -v "$work/secrets:/secrets:ro,noexec,nosuid,nodev" $(host_mounts)
+    -v "$work/secrets:/secrets:ro,noexec,nosuid,nodev"
   pod exec -d --user dev orca-pods-server python3 -m http.server 6768 --directory /tmp >/dev/null
   sleep 3
   if [ "$CONTAINERS" = 1 ]; then
@@ -726,6 +909,7 @@ run_tests() {
   inside "/secrets is readable" 'cat /secrets/github/test.token'
   inside "symlink from a project to /secrets works" 'ln -s /secrets/github/test.token ~/projects/link && cat ~/projects/link'
   inside "no host credentials" 'test ! -e ~/.claude/.credentials.json && test ! -e ~/.config/gh'
+  inside "no git config of the host" 'test ! -s /etc/orca-pods/host.gitconfig && ! grep -q " /etc/orca-pods" /proc/mounts'
   inside "executing from /secrets fails while the file is readable" 'test -r /secrets/program && ! /secrets/program'
   inside "read-only root" '! touch /usr/x && ! touch /etc/x'
   inside "host home not visible" "test ! -e '$HOME' || test '$HOME' = /home/dev"
@@ -803,7 +987,8 @@ $prog: an isolated Orca server in a rootless Podman container.
 Setup
   install             Check requirements, create the settings and the secrets folder,
                       pull the image, install the latest Orca and start the server
-                      through its systemd unit, also at boot.
+                      through its systemd unit, also at boot. Copies the git
+                      settings of this host you pick, or keeps the ones it has.
   uninstall           Stop the server and remove its unit. Projects, Orca, pairings
                       and the Tailscale login stay in the store.
   login               Log the server in to Tailscale as orca-pods-$INSTANCE.
@@ -848,8 +1033,8 @@ USAGE
 main() {
   case "${1:-}" in
     ""|help|-h|--help) usage; return ;;
-    doctor) server_doctor; return ;;
-    packages) packages_cmd; return ;;
+    doctor) doctor_cmd; return ;;
+    packages) packages_cmd "$SERVER_PACKAGES"; return ;;
   esac
   require_user
   prepare_store

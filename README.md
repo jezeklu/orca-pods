@@ -22,7 +22,6 @@ Two roles, one standalone script each:
 Host
 ├── Orca desktop ── local client → 127.0.0.1:6769 ──┐
 ├── $PODS_SECRETS_DIR (read-only) ──────────────────┤
-├── ~/.gitconfig (read-only) ───────────────────────┤
 └── ~/.local/share/orca-pods/server                 │
       ├── home (projects, agent logins)             │
       └── state (tailscaled)                        │
@@ -80,7 +79,7 @@ To keep the vault elsewhere than `~/.local/share/orca-pods/client-vault`, set `P
 
 Supported hosts are Arch, Fedora, Debian 13 and Ubuntu 26.04 with rootless Podman 5.0 or newer. The client also needs Wayland. Ubuntu 24.04 ships Podman 4.9 and is not supported.
 
-`op-client packages` and `op-server packages` print the install command for your distribution, `doctor` checks that everything is in place. Nothing is installed outside the package manager and nothing needs root at runtime.
+Both roles run `podman`, `pasta`, `nft`, `setfacl`, `ip`, `curl` and `ssh-keygen` on the host, the client also `gocryptfs`, the server also `git` and systemd. `op-client packages` and `op-server packages` print the install command for your distribution, `doctor` checks that everything is in place. Nothing is installed outside the package manager and nothing needs root at runtime.
 
 ## What the containers get from the host
 
@@ -93,7 +92,6 @@ This is the whole interface between the host and each container. Nothing else fr
 | `/home/dev` | `~/.local/share/orca-pods/<instance>/home`: projects, agent logins, Orca, skills, runtimes | Read-write, belongs to the container only |
 | `/state` | `~/.local/share/orca-pods/<instance>/state`: Tailscale state | Read-write, belongs to the container only |
 | `/secrets` | `$PODS_SECRETS_DIR`: GitHub tokens | Read-only, `noexec,nosuid,nodev` |
-| `/etc/orca-pods/host.gitconfig` | `~/.gitconfig`, when it exists | Read-only, `noexec,nosuid,nodev` |
 | `/etc/machine-id`, `/var/lib/dbus/machine-id` | `~/.local/share/orca-pods/<instance>/machine-id`, a random id the script creates | Read-only |
 | `/dev/net/tun` | The TUN device, for Tailscale | Device |
 | Port 6768 | Published only on `127.0.0.1:6769` of the host | Network |
@@ -117,7 +115,7 @@ This is the whole interface between the host and each container. Nothing else fr
 - User IDs are mapped into your subordinate range, so `dev` in the container is not your host user.
 - The firewall in the rootless network namespace allows only outbound TCP 443 and UDP, never the LAN, the VPN or the host. Neither container starts without it.
 
-From your own home directory only three things reach a container: `~/.gitconfig` and the secrets folder on the server, the Wayland socket and, with `PODS_AUDIO=1`, the audio socket on the client. Everything else in the tables is data that belongs to the container.
+From your own home directory only these reach a container: the secrets folder on the server, the Wayland socket and, with `PODS_AUDIO=1`, the audio socket on the client. Everything else in the tables is data that belongs to the container. The git settings that `op-server install` copies become the container's own, see [Git and GitHub](#git-and-github).
 
 ## Client
 
@@ -194,7 +192,7 @@ Paste `acl.hujson` into the Tailscale admin console before the first login. It r
 
 ## Server
 
-The host needs rootless Podman, `nft`, `acl` and `pasta`, `op-server packages` prints the command.
+The host needs rootless Podman, `nft`, `acl`, `pasta`, `iproute2`, `curl`, `ssh-keygen`, `git` and systemd, `op-server packages` prints the command.
 
 ```bash
 curl -fsSL -o ~/.local/bin/op-server https://github.com/jezeklu/orca-pods/releases/latest/download/op-server
@@ -241,7 +239,7 @@ Without the file, `install` creates it with `PODS_SECRETS_DIR` only. Later chang
 | `PODS_PULL` | `1` | `0` starts with the local image without pulling a new one. |
 | `PODS_STORE` | `~/.local/share/orca-pods` | Where instance data lives, one subfolder per instance. |
 
-Besides `PODS_SECRETS_DIR`, the container gets only `~/.gitconfig` from the host, read-only and only when it exists. Skills are not shared with the host, see [Skills](#skills) and [What the containers get from the host](#what-the-containers-get-from-the-host).
+Besides `PODS_SECRETS_DIR`, the container gets nothing from the host. `install` copies the git settings you pick, see [Git and GitHub](#git-and-github). Skills are not shared with the host, see [Skills](#skills) and [What the containers get from the host](#what-the-containers-get-from-the-host).
 
 **Several instances.** Each instance has its own store, network namespace, firewall and systemd unit. A second one needs its own settings file with `PODS_INSTANCE` and a different `PODS_PORT`, passed through `PODS_CONFIG`:
 
@@ -254,12 +252,13 @@ PODS_CONFIG=~/.config/orca-pods/work.env op-server install
 
 | Step | Where | Root |
 |---|---|---|
-| Check Podman, `nft`, `acl`, subuid | Nothing written | No |
+| Check the tools, Podman version, subuid | Nothing written | No |
 | Settings | `~/.config/orca-pods/server.env` | No |
 | Instance data and image | `~/.local/share/orca-pods/<instance>/` | No |
 | Secrets | `$PODS_SECRETS_DIR` with an ACL for the container user | No |
 | Orca | Latest release into `/home/dev/.local/share/orca-server` | No |
 | Start at boot | `~/.config/systemd/user/orca-pods-<instance>.service`, linger | No |
+| Git settings | The sections of your git config you confirm, into `/home/dev/.gitconfig` in the container | No |
 
 Nothing goes into `/usr` or `/etc`.
 
@@ -305,6 +304,21 @@ Skills live in the container home, `/home/dev/.agents/skills` and the folders of
 ### Git and GitHub
 
 Git and `gh` in the container pick a token by the repository owner from `$PODS_SECRETS_DIR/github/<owner>.token`, owner in lowercase. `gh` falls back to `default.token` when the owner is unknown, git never does. Commits are unsigned and SSH remotes are rewritten to HTTPS.
+
+**Git settings.** Your git config is not mounted into the server. `op-server install` asks section by section which settings of your global git config (`~/.gitconfig` and `~/.config/git/config`, includes are not followed) to copy into `/home/dev/.gitconfig` in the container:
+
+```text
+[alias]
+  co = checkout
+  st = status -sb
+Copy this section? [y]es, [n]o, [q]uit and write:
+```
+
+`y` copies the section, `n` skips it, `q` stops and writes only the sections confirmed so far. A copied key replaces its values in the container, nothing else there changes. When `user.name` or `user.email` is still missing afterwards, `install` asks for them.
+
+Never offered, because they would override the token helper, the HTTPS rewrite or the unsigned commits of the server, or carry paths, programs or tokens of the host: `credential`, `include`, `includeIf`, `url`, `http`, `gpg`, `sendemail`, `commit.gpgsign`, `tag.gpgsign`, `user.signingkey`, `core.sshCommand` and `core.hooksPath`. `install` lists the ones it skipped.
+
+Once the server has a name and an email, `install` shows them and asks `Reconfigure git in the server? [y/N]`, the default keeps everything. Run `op-server install` again to copy more. The questions need a terminal: without one `install` asks nothing and only warns when the name or email is missing. `status` and `doctor` warn as long as git in the server cannot commit. Inside the container `git config --global` changes the same file, the copy is the container's own from then on.
 
 Create one fine-grained token per owner at **Settings → Developer settings → Personal access tokens → Fine-grained tokens**:
 
@@ -406,6 +420,8 @@ op-server orca-update   # only when a newer Orca is available, terminals keep ru
 
 `op-server status` tells when the registry holds a newer image, such as the weekly rebuild with security updates, and when a newer release of the script exists. Both checks only read from the registry and from GitHub, and stay silent when offline.
 
+**From a script before v0.4.0.** Older scripts mount `~/.gitconfig` read-only into the server. After `op-server self-update`, run `op-server install` once in a terminal to copy the git settings you want, see [Git and GitHub](#git-and-github). The mount ends at the next restart, until then `status` warns when git in the server has no name or email. New images keep the empty mount point for a while, so an older script still works with them, see [DEPRECATED.md](DEPRECATED.md).
+
 ### Data lifetime
 
 | What | Path in the container | Survives a new image | Removed by |
@@ -440,6 +456,7 @@ The private key stays on the maintainer's machine. CI builds a release but canno
 - The port for a local Orca listens only on `127.0.0.1` and requires a pairing code.
 - Projects in the container see each other. An agent can change anything in `/home/dev`, including Orca, but nothing outside the container.
 - An agent can read the secrets in `/secrets` and send them out over HTTPS. Put there only what agents need.
+- An agent can read and change the git settings copied at install. Copy only what you would show it.
 - The disk is not encrypted, the server has to boot without a password.
 - Data in `~/.local/share/orca-pods` belongs to a mapped UID and ordinary backups cannot read it. Anything outside git and `PODS_SECRETS_DIR` is not backed up.
 - Never run on the host what was created in the container, not even after `git pull`, without reviewing it first.

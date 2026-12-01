@@ -96,6 +96,18 @@ pass "git picks the token by owner"
 [ "$(git config commit.gpgsign)" = false ] || fail "gpgsign"
 [ "$(git config --get url.https://github.com/.insteadOf | head -n 1)" != "" ] || fail "insteadOf"
 pass "gitconfig"
+[ ! -s /etc/orca-pods/host.gitconfig ] || fail "a git config of the host is mounted"
+[ "$(git config user.name)" = "Example User" ] && [ "$(git config user.email)" = example-user@example.com ] \
+  || fail "identity copied from the host"
+[ "$(git config alias.co)" = checkout ] || fail "alias copied from the host"
+[ -z "$(git config pull.rebase)" ] || fail "a declined section was copied"
+[ -z "$(git config --global --get-all credential.helper)" ] || fail "a credential helper of the host"
+[ "$(git config --get-all credential.helper | tail -n 1)" = /usr/local/bin/git-credential-pods ] || fail "credential helper"
+git config --get-all url.https://github.com/.insteadOf | grep -qx 'git@github.com:' || fail "HTTPS rewrite"
+[ -z "$(git config --global --get-all url.git@github.com:.insteadOf)" ] || fail "the SSH rewrite of the host"
+git commit -q --allow-empty -m "identity from the host" && [ "$(git log -1 --format=%an)" = "Example User" ] \
+  || fail "commit with the copied identity"
+pass "git settings copied from the host, the rules of the server kept"
 cd ~/proj
 git remote remove origin 2>/dev/null || true
 git remote add origin git@github.com:example-org/app.git

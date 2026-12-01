@@ -1,6 +1,8 @@
-# Host identity first, then what has to differ inside the container.
+# The settings of dev, copied from the host at install, live in ~/.gitconfig and override this file.
+# DEPRECATED(host-gitconfig): scripts before v0.4.0 mount ~/.gitconfig of the host here, see DEPRECATED.md.
 [include]
 	path = /etc/orca-pods/host.gitconfig
+# What has to differ inside the container.
 [commit]
 	gpgsign = false
 [tag]

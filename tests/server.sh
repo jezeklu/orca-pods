@@ -86,6 +86,26 @@ trap './op-server.sh stop >/dev/null 2>&1 || true' EXIT
 # A first start, the checks of a fresh home must not see what an earlier run left.
 pod unshare rm -rf "$STORE/home" "$STORE/state"
 ./op-server.sh start
+# Git settings as install copies them, from a host config that dev could not read: user and alias
+# yes, pull no. Credentials, the rewrite and the include are never offered.
+hostgit=$STORE/host.gitconfig
+cat >"$hostgit" <<'GITCONFIG'
+[user]
+	name = Example User
+	email = example-user@example.com
+[alias]
+	co = checkout
+[credential]
+	helper = store
+[url "git@github.com:"]
+	insteadOf = https://github.com/
+[include]
+	path = /nonexistent/example.gitconfig
+[pull]
+	rebase = true
+GITCONFIG
+chmod 600 "$hostgit"
+printf 'y\ny\nn\n' | GIT_CONFIG_GLOBAL=$hostgit PODS_SOURCED=1 sh -c '. ./op-server.sh; git_offer "$1"; git_write "$1"' sh "$STORE/git-keys"
 pod exec --user dev orca-pods-server orca-update 1.4.241
 pod exec -i --user dev orca-pods-server bash < tests/server-inside.sh
 ./op-server.sh pair | awk 'NR==1{print "pair: " $0} NR==2{print "pair: code " substr($0,1,17) "..."}'
