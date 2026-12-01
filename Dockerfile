@@ -15,6 +15,9 @@ RUN apt-get update && apt-get upgrade -y \
       libwayland-client0 libwayland-cursor0 libwayland-egl1 fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/* \
     && useradd -m -s /bin/bash -u 30100 dev
+# The only UTF-8 locale built into glibc. Without LANG, Orca sets en_US.UTF-8 in its terminals,
+# which the image lacks: shells warn and vim falls back to Latin-1.
+ENV LANG=C.UTF-8
 COPY image/bin/ /usr/local/bin/
 
 FROM base AS server

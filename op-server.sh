@@ -718,6 +718,7 @@ run_tests() {
 
   inside "dev has UID 30100" 'test "$(id -u)" = 30100'
   inside "dev has no capabilities" 'grep -q "^CapEff:.*0000000000000000" /proc/self/status'
+  inside "UTF-8 locale without warnings" 'test "$(locale charmap 2>&1)" = UTF-8'
   inside "tailscale0 exists" 'ip -br link | grep -q tailscale0'
   inside "no docker.sock, ~/.ssh or GPG" 'test ! -e /var/run/docker.sock && test ! -e "$HOME/.ssh" && test ! -e "$HOME/.gnupg"'
   inside "writing to /secrets fails" '! touch /secrets/x'
