@@ -528,6 +528,20 @@ marked=$(grep -rhoE --exclude-dir=.git --exclude-dir=dist --exclude-dir=.local -
 listed=$(sed -n 's/^| `\([a-z0-9-]*\)` |.*/\1/p' DEPRECATED.md | sort -u)
 ok "deprecated: comments and entries match" "$marked" "$listed"
 ok "deprecated: every entry has a valid id" "$(printf '%s' "$listed" | grep -c .)" "$(grep -c '^| `' DEPRECATED.md)"
+
+# After install only the steps still missing: login unless Tailscale runs, pair unless a device is paired.
+next_of() { # tailscale-state orca-devices-output
+  TS=$1 DEV=$2 PODS_SOURCED=1 sh -c '. ./op-server.sh; set +e; prog=op-server
+    tailscale_state() { echo "$TS"; }
+    pod() { [ -n "$DEV" ] || return 1; printf "%s\n" "$DEV"; }
+    install_next'
+}
+paired="978c2014  laptop  paired 2026-12-01 08:38 UTC"
+ok "install: fresh server" "$(next_of NeedsLogin 'No paired devices.')" "Done. Next: op-server login and op-server pair"
+ok "install: logged in, nothing paired" "$(next_of Running 'No paired devices.')" "Done. Next: op-server pair"
+ok "install: paired, not logged in" "$(next_of NeedsLogin "$paired")" "Done. Next: op-server login"
+ok "install: a server in use" "$(next_of Running "$paired")" "Done."
+ok "install: devices unknown, pair suggested" "$(next_of Running '')" "Done. Next: op-server pair"
 ok "git: what dev wrote loses its control characters" "$(printf 'a\033]0;x\007b\tc\n' | gitrun /dev/null /dev/null 'printable')" "a]0;xbc"
 
 # prepare_dirs runs as root of the user namespace in a home that dev controls, so it follows no link.

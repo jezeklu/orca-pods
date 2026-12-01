@@ -722,7 +722,19 @@ install_server() {
   if ! loginctl enable-linger "$(id -un)" 2>/dev/null; then
     echo "Start at boot needs sudo here. Run: sudo loginctl enable-linger $(id -un)"
   fi
-  echo "Done. Next: $prog login and $prog pair"
+  install_next
+}
+
+# The steps left after install. A repeated install on a server in use needs none of them.
+# An image without orca-devices counts as unpaired, so the hint errs towards pairing.
+install_next() {
+  next=""
+  [ "$(tailscale_state || true)" = Running ] || next="$prog login"
+  devices=$(pod exec --user dev orca-pods-server orca-devices 2>/dev/null || true)
+  case "$devices" in
+    ""|"No paired devices.") next="${next:+$next and }$prog pair" ;;
+  esac
+  if [ -n "$next" ]; then echo "Done. Next: $next"; else echo "Done."; fi
 }
 
 uninstall_server() {
