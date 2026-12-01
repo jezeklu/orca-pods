@@ -765,6 +765,54 @@ ok "uninstall: removes the image after the containers" "$(cat "$tmp/un.log")" "t
 pod rmi -af"
 case "$out" in "Service and image removed, data in "*) r=ok ;; *) r=bad ;; esac; ok "uninstall: says the image is gone" "$r" ok
 
+# rename-instance: uninstall, move data, settings and the default secrets folder, fresh image store, install.
+rx=$tmp/rx
+rlay() { # layout of an installed instance server with the default secrets folder
+  rm -rf "$rx"; mkdir -p "$rx/config/orca-pods" "$rx/config/systemd/user" "$rx/data/orca-pods/server/podman/x" \
+    "$rx/data/orca-pods/server/home" "$rx/data/orca-pods/secrets.d/server/github"
+  printf 'PODS_SECRETS_DIR="%s"\nPODS_TOOLS="agy"\n' "$rx/data/orca-pods/secrets.d/server" >"$rx/config/orca-pods/server.env"
+  printf '[Service]\nEnvironment=PODS_CONFIG=%s\nEnvironment=PODS_INSTANCE=server\n' "$rx/config/orca-pods/server.env" \
+    >"$rx/config/systemd/user/orca-pods-server.service"
+  echo m >"$rx/data/orca-pods/server/machine-id"; echo t >"$rx/data/orca-pods/secrets.d/server/github/example-user.token"
+}
+ren() { # arguments of rename-instance
+  L=$rx/log XDG_CONFIG_HOME=$rx/config XDG_DATA_HOME=$rx/data PODS_SOURCED=1 sh -c '
+    unset PODS_CONFIG PODS_INSTANCE PODS_STORE; . ./op-server.sh; set +e
+    run_for_instance() { echo "$3 $1 $2" >>"$L"; [ "$3" != uninstall ] || rm -f "$UNIT_DIR/orca-pods-$1.service"; }
+    for_instance() { return 1; }; podman() { shift; "$@"; }
+    rename_instance "$@"' sh "$@" 2>&1
+}
+rlay
+out=$(ren server gh); rc=$?
+ok "rename: runs" "$rc" 0
+ok "rename: uninstall, then install with the new settings" "$(cat "$rx/log")" "uninstall server $rx/config/orca-pods/server.env
+install gh $rx/config/orca-pods/gh.env"
+ok "rename: settings renamed, instance and default secrets set" "$(cat "$rx/config/orca-pods/gh.env")" "PODS_SECRETS_DIR=\"$rx/data/orca-pods/secrets.d/gh\"
+PODS_TOOLS=\"agy\"
+PODS_INSTANCE=\"gh\""
+ok "rename: old settings gone" "$(test -e "$rx/config/orca-pods/server.env" && echo kept)" ""
+ok "rename: data moved, image store dropped" "$(cat "$rx/data/orca-pods/gh/machine-id"):$(test -d "$rx/data/orca-pods/gh/home" && echo home):$(test -e "$rx/data/orca-pods/gh/podman" && echo podman)" "m:home:"
+ok "rename: secrets moved" "$(cat "$rx/data/orca-pods/secrets.d/gh/github/example-user.token")" t
+case "$out" in *"For the new name: sh -i gh login") r=ok ;; *) r=bad ;; esac; ok "rename: names the Tailscale login" "$r" ok
+rlay; printf 'PODS_INSTANCE="server"\nPODS_SECRETS_DIR="/elsewhere"\n' >"$rx/config/orca-pods/server.env"
+ren server gh >/dev/null
+ok "rename: an own secrets folder stays, PODS_INSTANCE replaced" "$(cat "$rx/config/orca-pods/gh.env")" "PODS_INSTANCE=\"gh\"
+PODS_SECRETS_DIR=\"/elsewhere\""
+for c in 'gh-taken-config' 'gh-taken-data' 'missing' 'bad-name' 'elsewhere'; do
+  rlay
+  case $c in
+    gh-taken-config) : >"$rx/config/orca-pods/gh.env"; args="server gh" ;;
+    gh-taken-data) mkdir -p "$rx/data/orca-pods/gh"; args="server gh" ;;
+    missing) args="nope gh" ;;
+    bad-name) args="server Gh" ;;
+    elsewhere) mv "$rx/config/orca-pods/server.env" "$rx/server.env"
+      sed -i "s|=$rx/config/orca-pods/server.env|=$rx/server.env|" "$rx/config/systemd/user/orca-pods-server.service"; args="server gh" ;;
+  esac
+  # shellcheck disable=SC2086 # two names
+  out=$(ren $args); rc=$?
+  ok "rename: $c refused before anything changes" "$rc:$(cat "$rx/log" 2>/dev/null):$(test -d "$rx/data/orca-pods/server/podman" && echo kept)" "1::kept"
+done
+
 # rename still names a device, with a warning.
 out=$(PODS_SOURCED=1 sh -c '. ./op-server.sh; set +e
   require_user() { :; }; prepare_store() { :; }; rename_device() { echo "device $*"; }; main rename 1a2b laptop' 2>&1)

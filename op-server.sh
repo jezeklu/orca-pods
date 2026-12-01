@@ -1208,6 +1208,9 @@ Instances
                       its own secrets folder, then install it.
   instances           List the installed instances: port, state, paired devices,
                       data and secrets folder.
+  rename-instance OLD NEW
+                      Rename an instance: uninstall, move its data and settings,
+                      install again. Projects, Orca and pairings stay.
 
 Setup
   install             Check requirements, create the settings and the secrets folder,
@@ -1303,6 +1306,64 @@ create_instance() { # name
 
 install_new() { # name
   exec "$(readlink -f "$0")" -i "$1" install
+}
+
+# Uninstall, move the data in place, new settings and a fresh image store, then install.
+# Podman keeps absolute paths in its database, so the image store cannot move along.
+# home, state and machine-id move with the data, so pairings and the Tailscale login stay.
+rename_instance() { # old new
+  old=${1:-} new=${2:-}
+  [ -n "$old" ] && [ -n "$new" ] || { echo "Usage: $prog rename-instance OLD NEW" >&2; exit 1; }
+  case "$new" in
+    *[!a-z0-9-]*|-*) echo "Invalid instance name '$new', use lowercase letters, digits and dashes." >&2; exit 1 ;;
+    client|secrets) echo "The instance name $new is taken." >&2; exit 1 ;;
+  esac
+  [ "$old" != "$new" ] || { echo "The names are the same." >&2; exit 1; }
+  config=$(installed_instances | awk -v n="$old" '$1 == n { sub(/^[^ ]* /, ""); print; exit }')
+  [ -n "$config" ] || { echo "Instance $old is not installed, see: $prog instances" >&2; exit 1; }
+  old_config="$CONFIG_DIR/$old.env" new_config="$CONFIG_DIR/$new.env"
+  [ "$config" = "$old_config" ] || { echo "The settings of $old are in $config, not in $old_config. Rename it by hand." >&2; exit 1; }
+  [ -f "$old_config" ] || { echo "$old_config is missing." >&2; exit 1; }
+  [ ! -e "$new_config" ] || { echo "$new_config already exists." >&2; exit 1; }
+  [ ! -e "$UNIT_DIR/orca-pods-$new.service" ] || { echo "Instance $new is installed already." >&2; exit 1; }
+  old_store=$(instance_store "$old" "$old_config")
+  new_store="$(dirname "$old_store")/$new"
+  [ -d "$old_store" ] || { echo "The data of $old, $old_store, is missing." >&2; exit 1; }
+  [ ! -e "$new_store" ] || { echo "$new_store already exists." >&2; exit 1; }
+  # Only the default folder follows the name. A folder set by hand stays where it is.
+  old_secrets=$(instance_secrets "$old_config") new_secrets=""
+  if [ "$old_secrets" = "$DATA_HOME/orca-pods/secrets.d/$old" ]; then
+    new_secrets="$DATA_HOME/orca-pods/secrets.d/$new"
+    [ ! -e "$new_secrets" ] || { echo "$new_secrets already exists." >&2; exit 1; }
+  fi
+
+  echo "Renaming instance $old to $new."
+  run_for_instance "$old" "$old_config" uninstall || { echo "Uninstalling $old failed, nothing else changed." >&2; exit 1; }
+  if for_instance "$old" "$old_config" instance_running; then
+    echo "Instance $old still runs, nothing else changed. Stop it: $prog -i $old stop" >&2
+    exit 1
+  fi
+  back="Bring $old back as it was: $prog -i $old install"
+  # Within one parent folder a plain rename, the files of the container keep their mapped owners.
+  mv "$old_store" "$new_store" || { echo "Cannot move $old_store. $back" >&2; exit 1; }
+  podman unshare rm -rf "$new_store/podman" "/run/user/$(id -u)/orca-pods-$old" \
+    || echo "WARNING: could not remove the old image store $new_store/podman, the install may fail." >&2
+  if [ -n "$new_secrets" ]; then
+    mv "$old_secrets" "$new_secrets" || { echo "Cannot move $old_secrets, the data is in $new_store already." >&2; exit 1; }
+  fi
+  if ! awk -v name="$new" -v secrets="$new_secrets" '
+    /^PODS_INSTANCE=/ { print "PODS_INSTANCE=\"" name "\""; named = 1; next }
+    /^PODS_SECRETS_DIR=/ && secrets != "" { print "PODS_SECRETS_DIR=\"" secrets "\""; next }
+    { print }
+    END { if (!named) print "PODS_INSTANCE=\"" name "\"" }' "$old_config" >"$new_config"; then
+    echo "Cannot write $new_config, the data is in $new_store already." >&2
+    exit 1
+  fi
+  rm "$old_config"
+  echo "Settings $new_config, data $new_store. Installing $new, the image is pulled again."
+  echo "If the install stops, run it again: ${0##*/} -i $new install"
+  run_for_instance "$new" "$new_config" install || exit 1
+  echo "Tailscale still names the server orca-pods-$old. For the new name: ${0##*/} -i $new login"
 }
 
 list_instances() {
@@ -1424,7 +1485,7 @@ main() {
   case "${1:-}" in
     ""|help|-h|--help) usage; return ;;
     doctor) doctor_cmd; return ;;
-    packages|self-update|version|create|instances)
+    packages|self-update|version|create|instances|rename-instance)
       [ -z "$SELECTED" ] || { echo "$1 takes no -i, it is not about one instance." >&2; exit 1; } ;;
     install|uninstall|start|stop|cleanup|restart|status|login|shell|pair|unpair|rename-device|update|orca-update|test)
       require_default "$1" ;;
@@ -1432,6 +1493,7 @@ main() {
   [ "${1:-}" != packages ] || { packages_cmd "$SERVER_PACKAGES"; return; }
   [ "${1:-}" != instances ] || { list_instances; return; }
   [ "${1:-}" != create ] || { require_user; create_instance "${2:-}"; return; }
+  [ "${1:-}" != rename-instance ] || { require_user; rename_instance "${2:-}" "${3:-}"; return; }
   require_user
   prepare_store
   case "${1:-}" in
