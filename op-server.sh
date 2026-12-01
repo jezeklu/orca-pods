@@ -1227,6 +1227,7 @@ Running
   restart [--yes]     Stop and start. Picks up a new image and changed settings.
                       Without -i every running instance, after a question.
   status              Whether it runs, Tailscale, Orca versions, paired devices.
+                      Without -i every installed instance.
   shell [-- CMD]      A shell as dev in the running server, or run CMD there.
 
 Devices
@@ -1450,20 +1451,39 @@ ROWS
   if [ "$failed" -eq 0 ]; then echo "RESULT: all OK"; else echo "RESULT: $failed failed"; return 1; fi
 }
 
-# Without a choice the instance is server. A command does not create it by accident, not even its
-# empty store, so after a rename the old name fails instead of starting from nothing.
+# Without a choice the instance is server, but only while it is installed or nothing is: a single
+# instance works as before. Once other instances exist, an uninstalled server with settings or data
+# left behind is no target, and no command creates its store again.
 require_default() { # command
   [ -z "$CHOSEN" ] || return 0
-  [ ! -f "$CONFIG" ] && [ ! -f "$UNIT" ] && [ ! -d "$STORE" ] || return 0
+  [ ! -f "$UNIT" ] || return 0
   others=$(installed_instances | cut -d' ' -f1 | paste -sd, - | sed 's/,/, /g')
   if [ -n "$others" ]; then
-    echo "No instance $INSTANCE. Installed: $others. Pick one: $prog -i NAME $1" >&2
-    [ "$1" != install ] || echo "Or create a new one: $prog create NAME" >&2
+    echo "Instance $INSTANCE is not installed. Installed: $others. Pick one: $prog -i NAME $1" >&2
+    if [ "$1" = install ]; then
+      [ ! -f "$CONFIG" ] || echo "Install $INSTANCE again: $prog -i $INSTANCE install" >&2
+      echo "Or create a new one: $prog create NAME" >&2
+    fi
     exit 1
   fi
+  [ ! -f "$CONFIG" ] && [ ! -d "$STORE" ] || return 0
   [ "$1" != install ] || return 0
   echo "No instance $INSTANCE yet. Run: $prog install" >&2
   exit 1
+}
+
+# status without -i: every installed instance, one after the other. Fails when one is not running.
+status_all() {
+  rows=$(installed_instances)
+  bad=0
+  while read -r name config; do
+    echo "Instance $name:"
+    run_for_instance "$name" "$config" status </dev/null || bad=1
+    echo
+  done <<ROWS
+$rows
+ROWS
+  return "$bad"
 }
 
 main() {
@@ -1481,6 +1501,8 @@ main() {
   case "${1:-}" in
     update|restart|orca-update)
       if all_instances_wanted; then require_user; for_all_instances "$@"; return; fi ;;
+    status)
+      if all_instances_wanted; then require_user; status_all; return; fi ;;
   esac
   case "${1:-}" in
     ""|help|-h|--help) usage; return ;;

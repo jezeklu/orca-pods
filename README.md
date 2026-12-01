@@ -254,7 +254,7 @@ op-server -i work pair
 
 `op-server rename-instance server work` renames an instance: it uninstalls it, moves its data and settings, and the secrets folder when it is the default one, then installs it again. Projects, Orca, pairings and the Tailscale login stay, the image is pulled again because Podman keeps absolute paths in its image store. Tailscale keeps the old name until `op-server -i work login`. Without `-i` the old name then fails, use the new one.
 
-Without `-i` the instance is `server` with `server.env`. When it does not exist, a command fails and names the installed instances instead of creating an empty one. `PODS_CONFIG` still picks a settings file anywhere, together with `-i` it must name the same file. The names `client` and `secrets` are taken.
+Without `-i` the instance is `server` with `server.env`, as long as it is installed or no instance is. Otherwise a command fails and names the installed instances, settings or data that `uninstall` left behind are no target. `status` without `-i` shows every installed instance. `PODS_CONFIG` still picks a settings file anywhere, together with `-i` it must name the same file. The names `client` and `secrets` are taken.
 
 Each instance gets its own secrets folder, `~/.local/share/orca-pods/secrets.d/<instance>`, so it sees only its own tokens. Two instances may share one folder on purpose, `doctor` then warns. A folder inside the secrets of another instance or around them is refused, the container would see everything below its folder.
 

@@ -616,17 +616,30 @@ installed"
 mkdir -p "$ix/config/systemd/user"
 printf '[Service]\nEnvironment=PODS_CONFIG=%s\nEnvironment=PODS_INSTANCE=gh\n' "$ix/config/orca-pods/gh.env" \
   >"$ix/config/systemd/user/orca-pods-gh.service"
-out=$(dflt status); rc=$?
-ok "default missing: names the installed ones" "$rc:$out" "1:No instance server. Installed: gh. Pick one: sh -i NAME status"
+out=$(dflt shell); rc=$?
+ok "default missing: names the installed ones" "$rc:$out" "1:Instance server is not installed. Installed: gh. Pick one: sh -i NAME shell"
 out=$(dflt install); rc=$?
-case "$rc:$out" in "1:No instance server."*"Or create a new one: sh create NAME") r=ok ;; *) r=bad ;; esac
+case "$rc:$out" in "1:Instance server is not installed."*"Or create a new one: sh create NAME") r=ok ;; *) r=bad ;; esac
 ok "default missing: install points to create" "$r" ok
 ok "-i: the selected instance runs" "$(dflt -i gh status)" "prepared
 status"
 ok "default missing: help still works" "$(dflt help | grep -c '^Usage: ')" 1
-mv "$ix/server.env" "$ix/config/orca-pods/server.env"
-ok "default present: runs as before" "$(dflt status)" "prepared
+# Settings and data left after uninstall: no target while another instance is installed.
+mv "$ix/server.env" "$ix/config/orca-pods/server.env"; mkdir -p "$ix/store/server"
+out=$(dflt stop); rc=$?
+ok "default uninstalled: stop fails" "$rc:$out" "1:Instance server is not installed. Installed: gh. Pick one: sh -i NAME stop"
+out=$(dflt install); rc=$?
+case "$out" in *"Install server again: sh -i server install"*) r=ok ;; *) r=bad ;; esac; ok "default uninstalled: install names -i server" "$rc:$r" 1:ok
+rm -rf "$ix/store/server"
+ok "default uninstalled: no store created" "$(test -e "$ix/store/server" && echo created)" ""
+printf '[Service]\nEnvironment=PODS_CONFIG=%s\nEnvironment=PODS_INSTANCE=server\n' "$ix/config/orca-pods/server.env" \
+  >"$ix/config/systemd/user/orca-pods-server.service"
+ok "default installed: runs next to others" "$(dflt shell | head -n 1)" "prepared"
+rm "$ix/config/systemd/user/orca-pods-server.service" "$ix/config/systemd/user/orca-pods-gh.service"
+ok "default alone, not installed: runs as before" "$(dflt status)" "prepared
 status"
+printf '[Service]\nEnvironment=PODS_CONFIG=%s\nEnvironment=PODS_INSTANCE=gh\n' "$ix/config/orca-pods/gh.env" \
+  >"$ix/config/systemd/user/orca-pods-gh.service"
 for cmd in version packages self-update create instances; do
   out=$(dflt -i gh "$cmd"); ok "-i: $cmd refused" "$?:$out" "1:$cmd takes no -i, it is not about one instance."
 done
@@ -720,7 +733,7 @@ all() { # arguments of op-server. STOPPED and FAILING name instances.
   XDG_CONFIG_HOME=$ax/config XDG_DATA_HOME=$ax/data PODS_SOURCED=1 STOPPED=${STOPPED:-} FAILING=${FAILING:-} \
     sh -c 'unset PODS_CONFIG PODS_INSTANCE PODS_STORE; . ./op-server.sh; set +e
       require_user() { :; }; prepare_store() { echo "single $INSTANCE"; }
-      update_all() { echo "update $INSTANCE"; }; restart_server() { echo "restart $INSTANCE"; }; orca_update() { echo "orca-update $*"; }
+      update_all() { echo "update $INSTANCE"; }; show_status() { echo "status $INSTANCE"; }; restart_server() { echo "restart $INSTANCE"; }; orca_update() { echo "orca-update $*"; }
       for_instance() { case " $STOPPED " in *" $1 "*) return 1 ;; esac; }
       run_for_instance() { echo "run $1 $3 ${4:-}"; case " $FAILING " in *" $1 "*) return 1 ;; esac; }
       main "$@"' sh "$@" 2>&1
@@ -755,7 +768,17 @@ ok "all: -i takes --yes" "$(all -i gh orca-update --yes 1.4.255)" "single gh
 orca-update 1.4.255"
 rm "$ax/config/systemd/user/orca-pods-server.service" "$ax/config/orca-pods/server.env"
 ok "all: one other instance, no question" "$(all restart </dev/null | grep '^run')" "run gh restart "
-ok "all: status stays with one instance" "$(all status)" "No instance server. Installed: gh. Pick one: sh -i NAME status"
+ok "all: status of the other instance" "$(all status)" "Instance gh:
+run gh status "
+aunit server
+out=$(STOPPED=gh FAILING=gh all status); rc=$?
+ok "all: status of every instance, fails when one is not running" "$rc:$out" "1:Instance gh:
+run gh status 
+
+Instance server:
+run server status "
+ok "all: status with -i, one instance" "$(all -i gh status)" "single gh
+status gh"
 
 # Images: after a start the leftovers go, uninstall removes the image of the instance.
 ok "start: prunes images after the server runs" "$(sed -n '/^start_server() {/,/^}/p' op-server.sh | grep -A1 'pod image prune -f' | tail -n 1)" '  echo "Server running on 127.0.0.1:$PORT."'
