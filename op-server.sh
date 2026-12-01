@@ -303,10 +303,6 @@ proc_warning() {
   [ "$CONTAINERS" != 1 ] || [ ! -s "$STORE/proc-warning" ] || cat "$STORE/proc-warning" >&2
 }
 
-host_mounts() {
-  [ ! -f "$HOME/.gitconfig" ] || printf '%s\n' "-v" "$HOME/.gitconfig:/etc/orca-pods/host.gitconfig:ro,noexec,nosuid,nodev"
-}
-
 teardown() {
   trap '' INT TERM HUP PIPE
   set +e
@@ -368,11 +364,10 @@ start_server() {
   # Orca tells a stale lock from one held by another machine by the machine id. The image brings its own,
   # so without a fixed one the first start of a new image finds a lock it does not dare to clear.
   [ -s "$STORE/machine-id" ] || { od -An -N16 -tx1 /dev/urandom | tr -d ' \n'; echo; } >"$STORE/machine-id"
-  # shellcheck disable=SC2046 # one option per line, paths without whitespace are checked below
   run_container --mount "type=bind,src=$HOME_DIR,dst=/home/dev" \
     --mount "type=bind,src=$STATE_DIR,dst=/state$state_opts" \
     -v "$STORE/machine-id:/etc/machine-id:ro" -v "$STORE/machine-id:/var/lib/dbus/machine-id:ro" \
-    -v "$SECRETS:/secrets:ro,noexec,nosuid,nodev" $(host_mounts)
+    -v "$SECRETS:/secrets:ro,noexec,nosuid,nodev"
   trap - HUP INT TERM
   [ "$CONTAINERS" != 1 ] || check_proc "$STORE/proc-warning" || { teardown; exit 1; }
   pod exec -d --user dev orca-pods-server orca-serve >/dev/null
@@ -685,10 +680,9 @@ run_tests() {
   net_up
   if echo 'table inet orca_pods { broken' | load_fw 2>/dev/null; then report 1 "broken firewall accepted"; else report 0 "broken firewall rejected, the server would not start"; fi
   firewall_rules | load_fw
-  # shellcheck disable=SC2046 # one option per line, as at start
   run_container --mount "type=bind,src=$work/home,dst=/home/dev" \
     --mount "type=bind,src=$work/state,dst=/state$state_opts" \
-    -v "$work/secrets:/secrets:ro,noexec,nosuid,nodev" $(host_mounts)
+    -v "$work/secrets:/secrets:ro,noexec,nosuid,nodev"
   pod exec -d --user dev orca-pods-server python3 -m http.server 6768 --directory /tmp >/dev/null
   sleep 3
   if [ "$CONTAINERS" = 1 ]; then
@@ -733,6 +727,7 @@ run_tests() {
   inside "/secrets is readable" 'cat /secrets/github/test.token'
   inside "symlink from a project to /secrets works" 'ln -s /secrets/github/test.token ~/projects/link && cat ~/projects/link'
   inside "no host credentials" 'test ! -e ~/.claude/.credentials.json && test ! -e ~/.config/gh'
+  inside "no git config of the host" 'test ! -s /etc/orca-pods/host.gitconfig && ! grep -q " /etc/orca-pods" /proc/mounts'
   inside "executing from /secrets fails while the file is readable" 'test -r /secrets/program && ! /secrets/program'
   inside "read-only root" '! touch /usr/x && ! touch /etc/x'
   inside "host home not visible" "test ! -e '$HOME' || test '$HOME' = /home/dev"

@@ -421,6 +421,9 @@ ok "client: no UID, share_audio fails" $? 1
 ok "no ACL set without a UID" "$(cat "$acl_log")" ""
 ok "client: every ACL checks the UID" "$(grep -n 'setfacl.*\$(dev_host_uid)' op-client.sh op-server.sh)" ""
 
+# The git settings are copied into the container home at install, no git config of the host is mounted.
+ok "no git config of the host mounted" "$(grep -n -e '\.gitconfig:' -e 'HOME/\.gitconfig' op-server.sh op-client.sh lib/common.sh dev.sh)" ""
+
 # prepare_dirs runs as root of the user namespace in a home that dev controls, so it follows no link.
 mkdir -p "$tmp/fakebin"
 printf '#!/bin/sh\necho "$*" >>"%s"\n' "$tmp/chown.log" >"$tmp/fakebin/chown"
