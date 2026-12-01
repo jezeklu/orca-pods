@@ -7,7 +7,12 @@ ROLE=server
 . "$(dirname "$(readlink -f "$0")")/lib/common.sh"
 
 PORT="${PODS_PORT:-6769}"
-DEFAULT_SECRETS="${XDG_DATA_HOME:-$HOME/.local/share}/orca-pods/secrets"
+DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+# One folder per instance, so a new instance never gets the tokens of another one. The dot keeps it
+# apart from the stores, an instance name has none.
+DEFAULT_SECRETS="$DATA_HOME/orca-pods/secrets.d/$INSTANCE"
+# DEPRECATED(shared-secrets): the default before v0.4.0, shared by every instance. doctor tells how to move it.
+OLD_SECRETS="$DATA_HOME/orca-pods/secrets"
 SECRETS="${PODS_SECRETS_DIR:-}"
 RUNTIMES="${PODS_RUNTIMES:-}"
 case "$RUNTIMES" in
@@ -28,7 +33,8 @@ esac
 SERVER_IMAGE=orca-pods
 HOME_DIR="$STORE/home"
 STATE_DIR="$STORE/state"
-UNIT="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/orca-pods-$INSTANCE.service"
+UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+UNIT="$UNIT_DIR/orca-pods-$INSTANCE.service"
 
 # The image PATH starts in the home of dev, which dev controls. Root gets a fixed one.
 ROOT_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -62,6 +68,96 @@ check_secrets() {
     "$real"/*) echo "PODS_SECRETS_DIR must not be the home directory or above it." >&2; return 1 ;;
   esac
   [ -d "$SECRETS" ] || { echo "Directory $SECRETS is missing." >&2; return 1; }
+  check_secrets_apart "$real"
+}
+
+# Installed instances, one line each: the name and the settings file, as their units start them.
+installed_instances() {
+  for unit in "$UNIT_DIR"/orca-pods-*.service; do
+    [ -f "$unit" ] || continue
+    name=$(sed -n 's/^Environment=PODS_INSTANCE=//p' "$unit")
+    config=$(sed -n 's/^Environment=PODS_CONFIG=//p' "$unit")
+    [ -n "$name" ] || continue
+    printf '%s %s\n' "$name" "$config"
+  done
+}
+
+# Settings of another instance come from its file only, the way its unit starts it.
+# A file that does not load gives empty values.
+instance_secrets() { # config
+  # shellcheck disable=SC1090
+  ( unset PODS_SECRETS_DIR; [ ! -f "$1" ] || . "$1" >/dev/null 2>&1; echo "${PODS_SECRETS_DIR:-}" ) 2>/dev/null || true
+}
+
+instance_store() { # name config
+  # shellcheck disable=SC1090
+  ( unset PODS_STORE; [ ! -f "$2" ] || . "$2" >/dev/null 2>&1; echo "${PODS_STORE:-$DATA_HOME/orca-pods}/$1" ) 2>/dev/null || true
+}
+
+# True when the paths are the same or one is inside the other. Both resolved.
+paths_overlap() { # path path
+  case "$1/" in "$2"/*) return 0 ;; esac
+  case "$2/" in "$1"/*) return 0 ;; esac
+  return 1
+}
+
+# The container sees everything below its secrets folder. It must not hold the data of an instance,
+# nor the secrets of another one. The very same folder is a choice, doctor warns about it.
+check_secrets_apart() { # resolved secrets folder
+  if paths_overlap "$1" "$(readlink -m "$STORE")"; then
+    echo "PODS_SECRETS_DIR must not overlap the data of this instance, $STORE." >&2
+    return 1
+  fi
+  installed_instances | while read -r name config; do
+    [ "$name" != "$INSTANCE" ] || continue
+    store=$(readlink -m "$(instance_store "$name" "$config")")
+    if paths_overlap "$1" "$store"; then
+      echo "PODS_SECRETS_DIR must not overlap the data of instance $name, $store." >&2
+      exit 1
+    fi
+    other=$(instance_secrets "$config")
+    [ -n "$other" ] || continue
+    other=$(readlink -m "$other")
+    [ "$other" != "$1" ] || continue
+    if paths_overlap "$1" "$other"; then
+      echo "PODS_SECRETS_DIR must not be inside the secrets of instance $name, $other, or contain them." >&2
+      exit 1
+    fi
+  done
+}
+
+# Secrets that several instances share, and the old shared default. Warnings only, files never move.
+secrets_doctor() {
+  tab=$(printf '\t')
+  list=$(installed_instances | while read -r name config; do
+    secrets=$(instance_secrets "$config")
+    [ -z "$secrets" ] || printf '%s\t%s\t%s\n' "$(readlink -m "$secrets")" "$name" "$config"
+  done | sort)
+  [ -n "$list" ] || return 0
+  shared=$(printf '%s\n' "$list" | awk -F '\t' '{ n[$1]++; names[$1] = names[$1] " " $2 }
+    END { for (s in n) if (n[s] > 1) print s "\t" names[s] }')
+  printf '%s\n' "$shared" | while IFS=$tab read -r secrets names; do
+    [ -n "$secrets" ] || continue
+    echo "WARNING: instances$names share the secrets in $secrets, each sees the tokens of the others."
+    echo "      Unless that is on purpose, give each its own folder, $DATA_HOME/orca-pods/secrets.d/<name>,"
+    echo "      move only the tokens it needs there, set PODS_SECRETS_DIR in its settings and restart it."
+  done
+  # DEPRECATED(shared-secrets): one instance alone in the old folder. Shared, the warning above covers it.
+  old=$(readlink -m "$OLD_SECRETS")
+  case "
+$shared" in *"
+$old$tab"*) return 0 ;; esac
+  printf '%s\n' "$list" | while IFS=$tab read -r secrets name config; do
+    [ "$secrets" = "$old" ] || continue
+    new="$DATA_HOME/orca-pods/secrets.d/$name"
+    echo "WARNING: instance $name keeps its secrets in $old, the old folder that new instances no longer use."
+    echo "      Move it to a folder of its own:"
+    echo "        systemctl --user stop orca-pods-$name.service"
+    echo "        install -d -m 700 $DATA_HOME/orca-pods/secrets.d"
+    echo "        mv $old $new"
+    echo "      Set PODS_SECRETS_DIR=\"$new\" in $config, then:"
+    echo "        systemctl --user start orca-pods-$name.service"
+  done
 }
 
 # Nested containers: the server maps 0:1:165536, so the user needs that many subordinate UIDs and GIDs,
@@ -168,6 +264,7 @@ server_doctor() {
   bad=0
   # shellcheck disable=SC2086 # list of tools
   doctor $SERVER_TOOLS || bad=1
+  secrets_doctor
   [ "$CONTAINERS" = 1 ] || return "$bad"
   if nested_ids_files; then
     require_user
@@ -711,6 +808,7 @@ install_server() {
     SECRETS=$DEFAULT_SECRETS
   fi
   [ -d "$SECRETS" ] || { mkdir -p "$SECRETS"; chmod 700 "$SECRETS"; }
+  check_secrets || exit 1
   write_unit
   systemctl --user daemon-reload
   systemctl --user enable "orca-pods-$INSTANCE.service"

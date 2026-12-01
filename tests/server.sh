@@ -21,7 +21,7 @@ prepare_store
 if [ "${1:-}" = clean ]; then
   pod rmi -af >/dev/null 2>&1 || true
   # Files of the container belong to mapped users.
-  pod unshare rm -rf "$STORE/home" "$STORE/state" "$STORE/test" "$PWD/.local/server-test-secrets"
+  pod unshare rm -rf "$STORE/home" "$STORE/state" "$STORE/test" "$PWD/.local/server-test-secrets" "$PWD/.local/server-test-secrets-other"
   echo "Test server removed."
   exit 0
 fi
@@ -80,12 +80,21 @@ mkdir -p "$sec/github"
 printf 'token-user\n' >"$sec/github/example-user.token"
 printf 'token-org\n' >"$sec/github/example-org.token"
 printf 'token-default\n' >"$sec/github/default.token"
+# The secrets of another instance next to them: only the own folder is mounted.
+other=$PWD/.local/server-test-secrets-other
+mkdir -p "$other/github"
+printf 'token-other\n' >"$other/github/example-other.token"
 PODS_SECRETS_DIR=$sec PODS_RUNTIMES=node@24
 export PODS_SECRETS_DIR PODS_RUNTIMES
 trap './op-server.sh stop >/dev/null 2>&1 || true' EXIT
 # A first start, the checks of a fresh home must not see what an earlier run left.
 pod unshare rm -rf "$STORE/home" "$STORE/state"
 ./op-server.sh start
+test "$(pod exec --user dev orca-pods-server ls /secrets/github | tr '\n' ' ')" = "default.token example-org.token example-user.token " \
+  || { echo "FAIL  the server sees other tokens than its own"; exit 1; }
+if pod exec --user dev orca-pods-server grep -q server-test-secrets-other /proc/self/mountinfo; then
+  echo "FAIL  the secrets of another instance are mounted"; exit 1
+fi
 # Git settings as install copies them, from a host config that dev could not read: user and alias
 # yes, pull no. Credentials, the rewrite and the include are never offered.
 hostgit=$STORE/host.gitconfig

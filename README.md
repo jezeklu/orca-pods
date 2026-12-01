@@ -229,7 +229,7 @@ Without the file, `install` creates it with `PODS_SECRETS_DIR` only. Later chang
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `PODS_SECRETS_DIR` | `~/.local/share/orca-pods/secrets` | The only host folder you choose for the container, mounted read-only at `/secrets`. It holds the [GitHub tokens](#git-and-github). It must be an absolute path on a local file system with ACL support, not your home directory or above it, not inside `.ssh`, without `:` or `,`. `install` creates it and grants the container user read access. |
+| `PODS_SECRETS_DIR` | `~/.local/share/orca-pods/secrets.d/<instance>` | The only host folder you choose for the container, mounted read-only at `/secrets`. It holds the [GitHub tokens](#git-and-github). It must be an absolute path on a local file system with ACL support, not your home directory or above it, not inside `.ssh`, without `:` or `,`, and must not overlap the data of an instance or the secrets of another instance. `install` creates it and grants the container user read access. |
 | `PODS_TOOLS` | empty | Optional tools installed into the container home at start, space-separated. Off by default. Supported: `agy` (Antigravity CLI) and `openspec` (OpenSpec CLI), see [Coding agents](#coding-agents). |
 | `PODS_RUNTIMES` | empty | Runtimes next to the image Node, installed by mise at start, for example `node@24 python@3.13`. See [Node and other runtimes](#node-and-other-runtimes). |
 | `PODS_PORT` | `6769` | Port on `127.0.0.1` for a local Orca. |
@@ -244,9 +244,11 @@ Besides `PODS_SECRETS_DIR`, the container gets nothing from the host. `install` 
 **Several instances.** Each instance has its own store, network namespace, firewall and systemd unit. A second one needs its own settings file with `PODS_INSTANCE` and a different `PODS_PORT`, passed through `PODS_CONFIG`:
 
 ```bash
-printf 'PODS_INSTANCE=work\nPODS_PORT=6770\nPODS_SECRETS_DIR="%s"\n' "$HOME/.local/share/orca-pods/secrets-work" >~/.config/orca-pods/work.env
+printf 'PODS_INSTANCE=work\nPODS_PORT=6770\nPODS_SECRETS_DIR="%s"\n' "$HOME/.local/share/orca-pods/secrets.d/work" >~/.config/orca-pods/work.env
 PODS_CONFIG=~/.config/orca-pods/work.env op-server install
 ```
+
+Each instance gets its own secrets folder, `~/.local/share/orca-pods/secrets.d/<instance>`, so it sees only its own tokens. Two instances may share one folder on purpose, `doctor` then warns. A folder inside the secrets of another instance or around them is refused, the container would see everything below its folder.
 
 ### What `install` touches
 
@@ -420,6 +422,8 @@ op-server orca-update   # only when a newer Orca is available, terminals keep ru
 
 `op-server status` tells when the registry holds a newer image, such as the weekly rebuild with security updates, and when a newer release of the script exists. Both checks only read from the registry and from GitHub, and stay silent when offline.
 
+**Secrets from a script before v0.4.0.** Older scripts wrote `~/.local/share/orca-pods/secrets` into the settings of every instance they installed, so all instances share its tokens. Nothing moves by itself: `op-server doctor` warns and prints the commands that move the folder to `secrets.d/<instance>`. With several instances in it, give each its own folder with only the tokens it needs. See [DEPRECATED.md](DEPRECATED.md).
+
 **From a script before v0.4.0.** Older scripts mount `~/.gitconfig` read-only into the server. After `op-server self-update`, run `op-server install` once in a terminal to copy the git settings you want, see [Git and GitHub](#git-and-github). The mount ends at the next restart, until then `status` warns when git in the server has no name or email. New images keep the empty mount point for a while, so an older script still works with them, see [DEPRECATED.md](DEPRECATED.md).
 
 ### Data lifetime
@@ -456,6 +460,7 @@ The private key stays on the maintainer's machine. CI builds a release but canno
 - The port for a local Orca listens only on `127.0.0.1` and requires a pairing code.
 - Projects in the container see each other. An agent can change anything in `/home/dev`, including Orca, but nothing outside the container.
 - An agent can read the secrets in `/secrets` and send them out over HTTPS. Put there only what agents need.
+- Instances are kept apart by what is mounted, not by file permissions: the container user maps to the same host UID in every instance, so the read ACL on a secrets folder holds for all of them. Only its own folder is mounted into an instance.
 - An agent can read and change the git settings copied at install. Copy only what you would show it.
 - The disk is not encrypted, the server has to boot without a password.
 - Data in `~/.local/share/orca-pods` belongs to a mapped UID and ordinary backups cannot read it. Anything outside git and `PODS_SECRETS_DIR` is not backed up.

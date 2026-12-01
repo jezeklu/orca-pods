@@ -7,7 +7,9 @@ FAILS=0
 ok() { if [ "$2" = "$3" ]; then echo "OK    $1"; else echo "FAIL  $1: expected '$3', got '$2'"; FAILS=$((FAILS + 1)); fi; }
 
 ROLE=client; PODS_CONFIG=$tmp/none; PODS_STORE=$tmp/store
-export PODS_CONFIG PODS_STORE
+# No unit or settings of this machine may change a result.
+XDG_CONFIG_HOME=$tmp/xdg-config; XDG_DATA_HOME=$tmp/xdg-data
+export PODS_CONFIG PODS_STORE XDG_CONFIG_HOME XDG_DATA_HOME
 . lib/common.sh
 set +e
 
@@ -522,6 +524,53 @@ ok "git: doctor warns about a running server without an email" "$r" ok
 out=$(PODS_STORE=$tmp/gd gitrun /dev/null "$tmp/srv3.gitconfig" 'podman() { :; }; server_doctor() { :; }; running() { :; }; doctor_cmd')
 ok "git: doctor is quiet when git can commit" "$out" ""
 ok "git: status checks git" "$(sed -n '/^show_status() {/,/^}/p' op-server.sh | grep -c '^  git_identity_check$')" 1
+# Secrets per instance: the default, overlaps with other instances, the doctor warnings.
+sx=$tmp/sx; sd=$sx/data/orca-pods
+unit_of() { # name, settings file with its PODS_SECRETS_DIR
+  mkdir -p "$sx/config/systemd/user" "$sx/config/orca-pods"
+  printf 'PODS_SECRETS_DIR="%s"\n' "$2" >"$sx/config/orca-pods/$1.env"
+  printf '[Service]\nEnvironment=PODS_CONFIG=%s\nEnvironment=PODS_INSTANCE=%s\n' "$sx/config/orca-pods/$1.env" "$1" \
+    >"$sx/config/systemd/user/orca-pods-$1.service"
+}
+srv() { # instance, code
+  XDG_CONFIG_HOME=$sx/config XDG_DATA_HOME=$sx/data PODS_STORE=$sd PODS_CONFIG=$sx/config/orca-pods/$1.env \
+    PODS_INSTANCE=$1 PODS_SOURCED=1 sh -c '. ./op-server.sh; set +e; '"$2"
+}
+ok "secrets: default per instance" "$(srv gh 'echo "$DEFAULT_SECRETS"')" "$sd/secrets.d/gh"
+for i in gh work; do
+  srv "$i" 'server_doctor() { :; }; write_unit() { :; }; systemctl() { :; }; pod() { :; }; git_setup() { :; }
+    loginctl() { :; }; install_next() { :; }; install_server' >/dev/null 2>&1
+  ok "secrets: install of $i writes its own folder" "$(cat "$sx/config/orca-pods/$i.env")" "PODS_SECRETS_DIR=\"$sd/secrets.d/$i\""
+  ok "secrets: folder of $i only for the owner" "$(stat -c %a "$sd/secrets.d/$i")" 700
+done
+rm -rf "$sx"
+mkdir -p "$sd/secrets.d/a/sub" "$sd/secrets.d/b" "$sd/a/home" "$sd/b/x" "$sd/secrets"
+unit_of a "$sd/secrets.d/a"
+secrets_ok() { # folder for instance b
+  XDG_CONFIG_HOME=$sx/config XDG_DATA_HOME=$sx/data PODS_STORE=$sd PODS_CONFIG=$tmp/none PODS_INSTANCE=b \
+    PODS_SECRETS_DIR=$1 PODS_SOURCED=1 sh -c '. ./op-server.sh; check_secrets' >/dev/null 2>&1
+}
+secrets_ok "$sd/secrets.d/b"; ok "secrets: own folder accepted" $? 0
+secrets_ok "$sd/secrets.d/a"; ok "secrets: the same folder as another instance accepted" $? 0
+secrets_ok "$sd/secrets.d/a/sub"; ok "secrets: inside the secrets of another instance refused" $? 1
+secrets_ok "$sd/secrets.d"; ok "secrets: around the secrets of another instance refused" $? 1
+secrets_ok "$sd/a/home"; ok "secrets: inside the data of another instance refused" $? 1
+secrets_ok "$sd/b/x"; ok "secrets: inside the own data refused" $? 1
+secrets_ok "$sd"; ok "secrets: around every store refused" $? 1
+unit_of a "$sd/secrets"
+secrets_ok "$sd/secrets.d/b"; ok "secrets: new folder next to the old shared one accepted" $? 0
+out=$(srv b 'secrets_doctor')
+case "$out" in "WARNING: instance a keeps its secrets in $sd/secrets,"*"mv $sd/secrets $sd/secrets.d/a"*) r=ok ;; *) r=bad ;; esac
+ok "secrets: doctor tells how to move the old folder" "$r" ok
+unit_of b "$sd/secrets"
+out=$(srv b 'secrets_doctor')
+case "$out" in "WARNING: instances a b share the secrets in $sd/secrets,"*) r=ok ;; *) r=bad ;; esac
+ok "secrets: doctor warns about shared secrets" "$r" ok
+ok "secrets: shared old folder, no move of one instance" "$(printf '%s\n' "$out" | grep -c '^        mv ')" 0
+unit_of a "$sd/secrets.d/a"; unit_of b "$sd/secrets.d/b"
+ok "secrets: doctor quiet with own folders" "$(srv b 'secrets_doctor')" ""
+ok "secrets: doctor runs the check" "$(sed -n '/^server_doctor() {/,/^}/p' op-server.sh | grep -c '^  secrets_doctor$')" 1
+
 # Every DEPRECATED(<id>) comment has an entry in DEPRECATED.md and every entry still a comment.
 marked=$(grep -rhoE --exclude-dir=.git --exclude-dir=dist --exclude-dir=.local --exclude=DEPRECATED.md \
   'DEPRECATED\([a-z0-9-]+\)' . | sed 's/^DEPRECATED(\(.*\))$/\1/' | sort -u)
