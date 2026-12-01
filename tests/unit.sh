@@ -852,6 +852,18 @@ for c in 'gh-taken-config' 'gh-taken-data' 'missing' 'bad-name' 'elsewhere'; do
   ok "rename: $c refused before anything changes" "$rc:$(cat "$rx/log" 2>/dev/null):$(test -d "$rx/data/orca-pods/server/podman" && echo kept)" "1::kept"
 done
 
+# status names the settings, the data and the secrets, and says when a default applies.
+stat_of() { # PODS_STORE, PODS_SECRETS_DIR
+  PS=$1 PSD=$2 PODS_SOURCED=1 sh -c 'unset PODS_STORE PODS_SECRETS_DIR; [ -z "$PS" ] || PODS_STORE=$PS
+    [ -z "$PSD" ] || PODS_SECRETS_DIR=$PSD; . ./op-server.sh; set +e; running() { return 1; }; show_status' 2>&1
+}
+ok "status: paths with defaults" "$(stat_of '' '')" "The server is not running.
+Settings: $tmp/none, missing
+Data: $XDG_DATA_HOME/orca-pods/server, the default
+Secrets: none, PODS_SECRETS_DIR is not set, the server will not start"
+ok "status: paths from the settings" "$(stat_of "$tmp/st" "$tmp/sec" | tail -n 2)" "Data: $tmp/st/server
+Secrets: $tmp/sec"
+
 # rename still names a device, with a warning.
 out=$(PODS_SOURCED=1 sh -c '. ./op-server.sh; set +e
   require_user() { :; }; prepare_store() { :; }; rename_device() { echo "device $*"; }; main rename 1a2b laptop' 2>&1)

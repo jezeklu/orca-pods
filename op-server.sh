@@ -636,9 +636,25 @@ orca_versions() {
   fi
 }
 
+# Where this instance keeps its settings, data and secrets, also when a default applies.
+status_paths() {
+  if [ -f "$CONFIG" ]; then echo "Settings: $CONFIG"; else echo "Settings: $CONFIG, missing"; fi
+  if [ -n "${PODS_STORE:-}" ]; then echo "Data: $STORE"; else echo "Data: $STORE, the default"; fi
+  if [ -n "$SECRETS" ]; then
+    echo "Secrets: $SECRETS"
+  else
+    echo "Secrets: none, PODS_SECRETS_DIR is not set, the server will not start"
+  fi
+}
+
 show_status() {
-  if ! running; then echo "The server is not running."; return 1; fi
+  if ! running; then
+    echo "The server is not running."
+    status_paths
+    return 1
+  fi
   echo "Server running on 127.0.0.1:$PORT."
+  status_paths
   proc_warning
   git_identity_check
   echo "Tailscale: $(tailscale_state || true)"
@@ -1248,7 +1264,8 @@ Running
                       refuses to run without it.
   restart [--yes]     Stop and start. Picks up a new image and changed settings.
                       Without -i every running instance, after a question.
-  status              Whether it runs, Tailscale, Orca versions, paired devices.
+  status              Whether it runs, where its settings, data and secrets are,
+                      Tailscale, Orca versions, paired devices.
                       Without -i every installed instance.
   shell [-- CMD]      A shell as dev in the running server, or run CMD there.
 
