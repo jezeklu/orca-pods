@@ -571,6 +571,66 @@ unit_of a "$sd/secrets.d/a"; unit_of b "$sd/secrets.d/b"
 ok "secrets: doctor quiet with own folders" "$(srv b 'secrets_doctor')" ""
 ok "secrets: doctor runs the check" "$(sed -n '/^server_doctor() {/,/^}/p' op-server.sh | grep -c '^  secrets_doctor$')" 1
 
+# -i picks an instance by its settings file. Without it the instance is server, as before.
+ix=$tmp/ix
+mkdir -p "$ix/config/orca-pods"
+for n in gh server client secrets; do printf 'PODS_SECRETS_DIR=/x\n' >"$ix/config/orca-pods/$n.env"; done
+printf 'PODS_INSTANCE=other\n' >"$ix/config/orca-pods/odd.env"
+sel() { # code, arguments of op-server. PC and PI set PODS_CONFIG and PODS_INSTANCE.
+  code=$1; shift
+  XDG_CONFIG_HOME=$ix/config XDG_DATA_HOME=$ix/data PODS_STORE=$ix/store PODS_SOURCED=1 PC=${PC:-} PI=${PI:-} \
+    sh -c 'unset PODS_CONFIG PODS_INSTANCE; [ -z "$PC" ] || PODS_CONFIG=$PC; [ -z "$PI" ] || PODS_INSTANCE=$PI
+      . ./op-server.sh; '"$code" sh "$@" 2>&1
+}
+gh="gh $ix/config/orca-pods/gh.env status"
+ok "-i: settings and instance" "$(sel 'echo "$INSTANCE $CONFIG $*"' -i gh status)" "$gh"
+ok "--instance NAME" "$(sel 'echo "$INSTANCE $CONFIG $*"' --instance gh status)" "$gh"
+ok "--instance=NAME" "$(sel 'echo "$INSTANCE $CONFIG $*"' --instance=gh status)" "$gh"
+ok "-i: hints name the instance" "$(sel 'echo "$prog"' -i gh status)" "sh -i gh"
+ok "without -i: server as before" "$(sel 'echo "$INSTANCE $CONFIG $prog"' status)" "server $ix/config/orca-pods/server.env sh"
+out=$(sel : -i nope status); rc=$?
+ok "-i: missing settings refused" "$rc:$out" "1:No instance nope, $ix/config/orca-pods/nope.env is missing. Create it: sh create nope"
+out=$(PC=$tmp/none sel : -i gh status); ok "-i: other PODS_CONFIG refused" $? 1
+out=$(PC=$ix/config/orca-pods/gh.env sel 'echo "$INSTANCE"' -i gh status); ok "-i: the same PODS_CONFIG accepted" "$?:$out" 0:gh
+out=$(PI=work sel : -i gh status); ok "-i: other PODS_INSTANCE refused" $? 1
+out=$(sel : -i odd status); ok "-i: settings with another PODS_INSTANCE refused" "$?:$out" "1:$ix/config/orca-pods/odd.env sets PODS_INSTANCE=other, not odd."
+for args in '-i client' '-i secrets' '-i a/b' '-i Gh' '-i -x' '-i' '--instance=' '-i gh -i server'; do
+  # shellcheck disable=SC2086 # arguments split on purpose
+  out=$(sel 'echo started' $args status); rc=$?
+  case "$out" in *started*) rc=started ;; esac; ok "-i: '$args' refused" "$rc" 1
+done
+out=$(sel : -i '' status); ok "-i: empty name refused" $? 1
+out=$(PI=client sel : status); ok "instance client refused" $? 1
+
+# Without a choice: an instance server that does not exist fails and nothing gets created.
+dflt() { # command
+  sel 'require_user() { :; }; prepare_store() { echo prepared; }; show_status() { echo status; }
+    install_server() { echo installed; }; main "$@"' "$@"
+}
+mv "$ix/config/orca-pods/server.env" "$ix/server.env"
+out=$(dflt status); rc=$?
+ok "default missing: status fails" "$rc:$out" "1:No instance server yet. Run: sh install"
+ok "default missing: no store created" "$(test -e "$ix/store/server" && echo created)" ""
+ok "default missing: first install runs" "$(dflt install)" "prepared
+installed"
+mkdir -p "$ix/config/systemd/user"
+printf '[Service]\nEnvironment=PODS_CONFIG=%s\nEnvironment=PODS_INSTANCE=gh\n' "$ix/config/orca-pods/gh.env" \
+  >"$ix/config/systemd/user/orca-pods-gh.service"
+out=$(dflt status); rc=$?
+ok "default missing: names the installed ones" "$rc:$out" "1:No instance server. Installed: gh. Pick one: sh -i NAME status"
+out=$(dflt install); rc=$?
+case "$rc:$out" in "1:No instance server."*"Or create a new one: sh create NAME") r=ok ;; *) r=bad ;; esac
+ok "default missing: install points to create" "$r" ok
+ok "-i: the selected instance runs" "$(dflt -i gh status)" "prepared
+status"
+ok "default missing: help still works" "$(dflt help | grep -c '^Usage: ')" 1
+mv "$ix/server.env" "$ix/config/orca-pods/server.env"
+ok "default present: runs as before" "$(dflt status)" "prepared
+status"
+for cmd in version packages self-update; do
+  out=$(dflt -i gh "$cmd"); ok "-i: $cmd refused" "$?:$out" "1:$cmd is the same for every instance, run it without -i."
+done
+
 # Every DEPRECATED(<id>) comment has an entry in DEPRECATED.md and every entry still a comment.
 marked=$(grep -rhoE --exclude-dir=.git --exclude-dir=dist --exclude-dir=.local --exclude=DEPRECATED.md \
   'DEPRECATED\([a-z0-9-]+\)' . | sed 's/^DEPRECATED(\(.*\))$/\1/' | sort -u)

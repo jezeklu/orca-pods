@@ -3,8 +3,48 @@
 # Run it with help for the commands.
 
 ROLE=server
+# -i NAME picks an instance by its settings file, so it comes before the settings load.
+SELECTED=""
+case "${1:-}" in
+  -i|--instance) SELECTED=${2:-}; [ -z "$SELECTED" ] || shift 2 ;;
+  --instance=*) SELECTED=${1#--instance=}; [ -z "$SELECTED" ] || shift ;;
+esac
+case "${1:-}" in
+  -i|--instance|--instance=*) echo "Usage: ${0##*/} -i NAME COMMAND" >&2; exit 1 ;;
+esac
+# Settings named in the environment pick the instance too, the unit starts it that way.
+CHOSEN="$SELECTED${PODS_CONFIG:-}${PODS_INSTANCE:-}"
+if [ -n "$SELECTED" ]; then
+  case "$SELECTED" in
+    *[!a-z0-9-]*|-*) echo "Invalid instance name '$SELECTED', use lowercase letters, digits and dashes." >&2; exit 1 ;;
+  esac
+  selected_config="${XDG_CONFIG_HOME:-$HOME/.config}/orca-pods/$SELECTED.env"
+  if [ -n "${PODS_CONFIG:-}" ] && [ "$(readlink -m "$PODS_CONFIG")" != "$(readlink -m "$selected_config")" ]; then
+    echo "-i $SELECTED and PODS_CONFIG=$PODS_CONFIG name different settings, use one of them." >&2
+    exit 1
+  fi
+  if [ -n "${PODS_INSTANCE:-}" ] && [ "$PODS_INSTANCE" != "$SELECTED" ]; then
+    echo "-i $SELECTED and PODS_INSTANCE=$PODS_INSTANCE name different instances, use one of them." >&2
+    exit 1
+  fi
+  if [ ! -f "$selected_config" ]; then
+    echo "No instance $SELECTED, $selected_config is missing. Create it: ${0##*/} create $SELECTED" >&2
+    exit 1
+  fi
+  PODS_CONFIG=$selected_config
+  PODS_INSTANCE=$SELECTED
+fi
+
 # @include common.sh
 . "$(dirname "$(readlink -f "$0")")/lib/common.sh"
+
+if [ -n "$SELECTED" ]; then
+  [ "$INSTANCE" = "$SELECTED" ] || { echo "$CONFIG sets PODS_INSTANCE=$INSTANCE, not $SELECTED." >&2; exit 1; }
+  # Every hint names the instance, so it can be run as printed.
+  prog="$prog -i $SELECTED"
+fi
+# client.env belongs to op-client.
+[ "$INSTANCE" != client ] || { echo "The instance name client is taken by op-client." >&2; exit 1; }
 
 PORT="${PODS_PORT:-6769}"
 DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
@@ -1080,7 +1120,12 @@ run_tests() {
 
 usage() {
   cat <<USAGE
-$prog: an isolated Orca server in a rootless Podman container.
+${0##*/}: an isolated Orca server in a rootless Podman container.
+Usage: ${0##*/} [-i NAME] COMMAND
+
+Instances
+  -i, --instance NAME Run COMMAND for instance NAME, set up in
+                      ${XDG_CONFIG_HOME:-$HOME/.config}/orca-pods/NAME.env. Without it: server.
 
 Setup
   install             Check requirements, create the settings and the secrets folder,
@@ -1128,12 +1173,32 @@ More      https://github.com/jezeklu/orca-pods#readme
 USAGE
 }
 
+# Without a choice the instance is server. A command does not create it by accident, not even its
+# empty store, so after a rename the old name fails instead of starting from nothing.
+require_default() { # command
+  [ -z "$CHOSEN" ] || return 0
+  [ ! -f "$CONFIG" ] && [ ! -f "$UNIT" ] && [ ! -d "$STORE" ] || return 0
+  others=$(installed_instances | cut -d' ' -f1 | paste -sd, - | sed 's/,/, /g')
+  if [ -n "$others" ]; then
+    echo "No instance $INSTANCE. Installed: $others. Pick one: $prog -i NAME $1" >&2
+    [ "$1" != install ] || echo "Or create a new one: $prog create NAME" >&2
+    exit 1
+  fi
+  [ "$1" != install ] || return 0
+  echo "No instance $INSTANCE yet. Run: $prog install" >&2
+  exit 1
+}
+
 main() {
   case "${1:-}" in
     ""|help|-h|--help) usage; return ;;
     doctor) doctor_cmd; return ;;
-    packages) packages_cmd "$SERVER_PACKAGES"; return ;;
+    packages|self-update|version)
+      [ -z "$SELECTED" ] || { echo "$1 is the same for every instance, run it without -i." >&2; exit 1; } ;;
+    install|uninstall|start|stop|cleanup|restart|status|login|shell|pair|unpair|rename|update|orca-update|test)
+      require_default "$1" ;;
   esac
+  [ "${1:-}" != packages ] || { packages_cmd "$SERVER_PACKAGES"; return; }
   require_user
   prepare_store
   case "${1:-}" in
