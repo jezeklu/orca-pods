@@ -437,7 +437,7 @@ Each instance keeps its own copy of the image. A start removes the images it no 
 | Orca rollback | After a bad version | `op-server orca-update <version>`, the previous version stays on disk |
 | Host script | When a release is published | `op-server self-update`, changes nothing without a valid signature |
 
-`op-server status` tells when the registry holds a newer image, such as the weekly rebuild with security updates, and when a newer release of the script exists. Both checks only read from the registry and from GitHub, and stay silent when offline.
+`op-server status` starts with whether the server runs, then a heading that says in one line whether anything is newer: Orca, the image, such as the weekly rebuild with security updates, or the script. Below it one line each with the command that updates it, then the paired devices and where the instance keeps its settings, data and secrets. The checks only read from GitHub and the registry. Offline, the heading names what it could not check instead of claiming everything is up to date.
 
 **Secrets from a script before v0.4.0.** Older scripts wrote `~/.local/share/orca-pods/secrets` into the settings of every instance they installed, so all instances share its tokens. Nothing moves by itself: `op-server doctor` warns and prints the commands that move the folder to `secrets.d/<instance>`. With several instances in it, give each its own folder with only the tokens it needs. See [DEPRECATED.md](DEPRECATED.md).
 

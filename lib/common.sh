@@ -210,17 +210,19 @@ release_line() { # latest
   fi
 }
 
-# True when the registry holds another image than the local one, such as the weekly rebuild with
-# security updates. Reads only the manifest list, which names the digest a pull would store.
-image_outdated() {
-  digest=$(pod image inspect -f '{{.Digest}}' orca-pods 2>/dev/null) || return 1
-  list=$(timeout 10 podman manifest inspect "$IMAGE" 2>/dev/null) || return 1
+# newer when the registry holds another image than the local one, such as the weekly rebuild with
+# security updates, current when it holds this one, unknown when the registry cannot tell.
+# Reads only the manifest list, which names the digest a pull would store.
+image_state() {
+  digest=$(pod image inspect -f '{{.Digest}}' orca-pods 2>/dev/null) || { echo unknown; return 0; }
+  list=$(timeout 10 podman manifest inspect "$IMAGE" 2>/dev/null) || { echo unknown; return 0; }
   case "$list" in
     *'"manifests"'*) ;;
-    *) return 1 ;;
+    *) echo unknown; return 0 ;;
   esac
   case "$list" in
-    *"\"$digest\""*) return 1 ;;
+    *"\"$digest\""*) echo current ;;
+    *) echo newer ;;
   esac
 }
 

@@ -637,36 +637,85 @@ orca_versions() {
 }
 
 # Where this instance keeps its settings, data and secrets, also when a default applies.
-status_paths() {
-  if [ -f "$CONFIG" ]; then echo "Settings: $CONFIG"; else echo "Settings: $CONFIG, missing"; fi
-  if [ -n "${PODS_STORE:-}" ]; then echo "Data: $STORE"; else echo "Data: $STORE, the default"; fi
+status_files() {
+  echo "Files"
+  if [ -f "$CONFIG" ]; then status_row Settings "$CONFIG"; else status_row Settings "$CONFIG, missing"; fi
+  if [ -n "${PODS_STORE:-}" ]; then status_row Data "$STORE"; else status_row Data "$STORE, the default"; fi
   if [ -n "$SECRETS" ]; then
-    echo "Secrets: $SECRETS"
+    status_row Secrets "$SECRETS"
   else
-    echo "Secrets: none, PODS_SECRETS_DIR is not set, the server will not start"
+    status_row Secrets "none, PODS_SECRETS_DIR is not set, the server will not start"
   fi
 }
 
+status_row() { # label text
+  printf '  %-9s %s\n' "$1" "$2"
+}
+
+# Most used first: whether it runs, then whether anything is newer, the devices, the files last.
+# The heading of the updates says in one line whether there is something to do.
 show_status() {
   if ! running; then
     echo "The server is not running."
-    status_paths
+    echo
+    status_files
     return 1
   fi
-  echo "Server running on 127.0.0.1:$PORT."
-  status_paths
+  echo "Server running on 127.0.0.1:$PORT, Tailscale: $(tailscale_state || true)."
   proc_warning
   git_identity_check
-  echo "Tailscale: $(tailscale_state || true)"
-  orca_versions
-  ! image_outdated || echo "Image: a newer one is available, it may carry security updates: $prog update"
-  release_line "$(latest_release || true)"
-  echo "Paired devices:"
+  newer="" unknown=""
+
+  now=$(orca_running || true)
+  latest=$(orca_latest)
+  if [ -z "$now" ]; then
+    orca_line="not ready yet${latest:+, $latest is the latest}"
+  elif [ -z "$latest" ]; then
+    orca_line="$now, the latest version is unknown"; unknown="$unknown, Orca"
+  elif [ "$now" = "$latest" ]; then
+    orca_line="$now, up to date"
+  else
+    orca_line="$now, $latest available: $prog orca-update"; newer="$newer, Orca"
+  fi
+
+  case "$(image_state)" in
+    current) image_line="up to date" ;;
+    newer) image_line="a newer one is available, it may carry security updates: $prog update"; newer="$newer, image" ;;
+    *) image_line="unknown, the registry did not answer"; unknown="$unknown, image" ;;
+  esac
+
+  release=$(latest_release || true)
+  if [ "$VERSION" = dev ]; then
+    script_line="built from a checkout${release:+, the latest release is $release}"
+  elif [ -z "$release" ]; then
+    script_line="$VERSION, the latest release is unknown"; unknown="$unknown, script"
+  elif [ "$release" = "$VERSION" ]; then
+    script_line="$VERSION, up to date"
+  else
+    script_line="$VERSION, $release available: $prog self-update"; newer="$newer, script"
+  fi
+
+  echo
+  if [ -n "$newer" ]; then
+    echo "Updates available: ${newer#, }"
+  elif [ -n "$unknown" ]; then
+    echo "Updates: none found, could not check: ${unknown#, }"
+  else
+    echo "Updates: everything up to date"
+  fi
+  status_row Orca "$orca_line"
+  status_row Image "$image_line"
+  status_row Script "$script_line"
+
+  echo
+  echo "Devices"
   if devices=$(pod exec --user dev orca-pods-server orca-devices 2>/dev/null); then
     printf '%s\n' "$devices" | sed 's/^/  /'
   else
     echo "  unknown, the image is older than this script"
   fi
+  echo
+  status_files
 }
 
 unpair() {

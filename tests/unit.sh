@@ -857,12 +857,38 @@ stat_of() { # PODS_STORE, PODS_SECRETS_DIR
   PS=$1 PSD=$2 PODS_SOURCED=1 sh -c 'unset PODS_STORE PODS_SECRETS_DIR; [ -z "$PS" ] || PODS_STORE=$PS
     [ -z "$PSD" ] || PODS_SECRETS_DIR=$PSD; . ./op-server.sh; set +e; running() { return 1; }; show_status' 2>&1
 }
-ok "status: paths with defaults" "$(stat_of '' '')" "The server is not running.
-Settings: $tmp/none, missing
-Data: $XDG_DATA_HOME/orca-pods/server, the default
-Secrets: none, PODS_SECRETS_DIR is not set, the server will not start"
-ok "status: paths from the settings" "$(stat_of "$tmp/st" "$tmp/sec" | tail -n 2)" "Data: $tmp/st/server
-Secrets: $tmp/sec"
+ok "status: stopped, files with defaults" "$(stat_of '' '')" "The server is not running.
+
+Files
+  Settings  $tmp/none, missing
+  Data      $XDG_DATA_HOME/orca-pods/server, the default
+  Secrets   none, PODS_SECRETS_DIR is not set, the server will not start"
+ok "status: files from the settings" "$(stat_of "$tmp/st" "$tmp/sec" | tail -n 2)" "  Data      $tmp/st/server
+  Secrets   $tmp/sec"
+# Running: state first, a heading that says whether anything is newer, devices, files last.
+run_status() { # running Orca, latest Orca, image state, latest release
+  O=$1 L=$2 I=$3 R=$4 PODS_SOURCED=1 PODS_SECRETS_DIR=/x sh -c '. ./op-server.sh; set +e; prog=op-server; VERSION=v0.4.0
+    running() { :; }; tailscale_state() { echo Running; }; proc_warning() { :; }; git_identity_check() { :; }
+    orca_running() { echo "$O"; }; orca_latest() { echo "$L"; }; image_state() { echo "$I"; }; latest_release() { echo "$R"; }
+    pod() { echo "978c2014  laptop  paired 2026-11-20 08:38 UTC"; }; show_status' 2>&1
+}
+ok "status: all up to date" "$(run_status 1.4.285 1.4.285 current v0.4.0 | head -n 12)" "Server running on 127.0.0.1:6769, Tailscale: Running.
+
+Updates: everything up to date
+  Orca      1.4.285, up to date
+  Image     up to date
+  Script    v0.4.0, up to date
+
+Devices
+  978c2014  laptop  paired 2026-11-20 08:38 UTC
+
+Files
+  Settings  $tmp/none, missing"
+ok "status: newer versions named in the heading" "$(run_status 1.4.241 1.4.285 newer v0.5.0 | sed -n '3,6p')" "Updates available: Orca, image, script
+  Orca      1.4.241, 1.4.285 available: op-server orca-update
+  Image     a newer one is available, it may carry security updates: op-server update
+  Script    v0.4.0, v0.5.0 available: op-server self-update"
+ok "status: offline, nothing claimed" "$(run_status 1.4.241 '' unknown '' | sed -n 3p)" "Updates: none found, could not check: Orca, image, script"
 
 # rename still names a device, with a warning.
 out=$(PODS_SOURCED=1 sh -c '. ./op-server.sh; set +e

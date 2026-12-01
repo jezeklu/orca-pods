@@ -159,11 +159,11 @@ SH
 echo "--- Orca versions from the host"
 latest=$(pod exec --user dev orca-pods-server orca-update --check)
 ./op-server.sh orca-update 1.4.241 >/dev/null
-./op-server.sh status | grep -qx "Orca: 1.4.241, $latest available. Switch with: op-server.sh orca-update" \
+./op-server.sh status | grep -qx "  Orca      1.4.241, $latest available: op-server.sh orca-update" \
   || { echo "FAIL  status after a rollback"; exit 1; }
 echo "OK    status shows the running and the available Orca"
 ./op-server.sh orca-update >/dev/null
-./op-server.sh status | grep -qx "Orca: $latest, the latest version." || { echo "FAIL  status after orca-update"; exit 1; }
+./op-server.sh status | grep -qx "  Orca      $latest, up to date" || { echo "FAIL  status after orca-update"; exit 1; }
 echo "OK    orca-update switches to the latest Orca"
 if ./op-server.sh orca-update '1.4;id' >/dev/null 2>&1; then echo "FAIL  invalid version accepted"; exit 1; fi
 echo "OK    invalid version rejected"
