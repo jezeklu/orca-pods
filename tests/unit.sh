@@ -713,9 +713,9 @@ rm -f "$cx/config/systemd/user/orca-pods-dup.service"
 out=$(cr 'doctor() { echo host; }; secrets_doctor() { :; }; for_instance() { echo "each $1 $3"; }; server_doctor() { echo single; }
   doctor_cmd')
 ok "doctor: several instances, the host once and each instance" "$out" "host
-Instance far:
+=== far
 each far instance_doctor
-Instance work:
+=== work
 each work instance_doctor"
 out=$(cr 'doctor() { echo host; }; secrets_doctor() { :; }; for_instance() { echo "each $1"; }; server_doctor() { echo single; }
   doctor_cmd' -i work)
@@ -745,9 +745,9 @@ aunit gh
 out=$(all update </dev/null); rc=$?
 ok "all: several without a terminal need --yes" "$rc:$out" "1:Several instances: gh, server. Run update for all with --yes, or for one: sh -i NAME update"
 out=$(FAILING=gh all update --yes); rc=$?
-ok "all: a failure does not stop the rest" "$rc:$out" "1:Instance gh:
+ok "all: a failure does not stop the rest" "$rc:$out" "1:=== gh
 run gh update 
-Instance server:
+=== server
 run server update 
 
 FAIL  gh
@@ -768,15 +768,15 @@ ok "all: -i takes --yes" "$(all -i gh orca-update --yes 1.4.255)" "single gh
 orca-update 1.4.255"
 rm "$ax/config/systemd/user/orca-pods-server.service" "$ax/config/orca-pods/server.env"
 ok "all: one other instance, no question" "$(all restart </dev/null | grep '^run')" "run gh restart "
-ok "all: status of the other instance" "$(all status)" "Instance gh:
-run gh status "
+ok "all: status of the other instance" "$(all status)" "=== gh
+  run gh status "
 aunit server
 out=$(STOPPED=gh FAILING=gh all status); rc=$?
-ok "all: status of every instance, fails when one is not running" "$rc:$out" "1:Instance gh:
-run gh status 
+ok "all: status of every instance, fails when one is not running" "$rc:$out" "1:=== gh
+  run gh status 
 
-Instance server:
-run server status "
+=== server
+  run server status "
 ok "all: status with -i, one instance" "$(all -i gh status)" "single gh
 status gh"
 

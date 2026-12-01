@@ -350,7 +350,7 @@ doctor_cmd() {
     installed_instances | {
       failed=0
       while read -r name config; do
-        echo "Instance $name:"
+        echo "=== $name"
         for_instance "$name" "$config" instance_doctor || failed=1
       done
       exit "$failed"
@@ -1453,7 +1453,7 @@ for_all_instances() { # command...
   fi
   results="" failed=0
   while read -r name config; do
-    echo "Instance $name:"
+    echo "=== $name"
     if [ "$1" != update ] && ! for_instance "$name" "$config" instance_running </dev/null; then
       echo "Not running, skipped."
       results="$results
@@ -1499,8 +1499,10 @@ status_all() {
   rows=$(installed_instances)
   bad=0
   while read -r name config; do
-    echo "Instance $name:"
-    run_for_instance "$name" "$config" status </dev/null || bad=1
+    # A heading per instance and its report indented below it, so the instances stand apart.
+    echo "=== $name"
+    out=$(run_for_instance "$name" "$config" status </dev/null 2>&1) || bad=1
+    printf '%s\n' "$out" | sed 's/^/  /'
     echo
   done <<ROWS
 $rows
