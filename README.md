@@ -214,7 +214,7 @@ op-server unpair 1a2b            # revoke it, its pairing code stops working
 
 Both restart Orca for a moment, open terminals in the container keep running.
 
-`op-server help` or `op-server` without arguments describes all commands, `op-client help` those of the client. `op-server uninstall` removes the service and keeps the data. When the distribution does not allow start at boot without `sudo`, `install` prints the `loginctl enable-linger` command.
+`op-server help` or `op-server` without arguments describes all commands, `op-client help` those of the client. `op-server uninstall` removes the service and the image of the instance and keeps the data, so the next `install` pulls the image again. When the distribution does not allow start at boot without `sudo`, `install` prints the `loginctl enable-linger` command.
 
 ### Configuration
 
@@ -415,6 +415,15 @@ op-server update        # pulls the image, updates PODS_RUNTIMES and PODS_TOOLS,
 op-server restart       # only after a new image: a short outage, the start installs the rest
 op-server orca-update   # only when a newer Orca is available, terminals keep running
 ```
+
+With several instances, these three commands without `-i` run for every installed instance after a question, `--yes` right after the command skips it. `restart` and `orca-update` skip an instance that is not running, `update` pulls its image for the next start. A failed instance does not stop the others, the summary names it and the exit code is not zero. With `-i` they act on that instance only. With a single instance nothing asks.
+
+```sh
+op-server update --yes      # every instance, for example from a timer
+op-server -i work restart   # one instance
+```
+
+Each instance keeps its own copy of the image. A start removes the images it no longer uses, `uninstall` removes its image.
 
 `update` changes nothing that would interrupt work. It ends with the running and the latest Orca version and the steps left, in this order. `status` shows the Orca versions too. The image and Orca are separate: an image never brings an Orca version, Orca lives in the container home and changes only through `orca-update`.
 

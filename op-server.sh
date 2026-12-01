@@ -88,6 +88,11 @@ running() {
   [ "$(pod container inspect --format '{{.State.Running}}' orca-pods-server 2>/dev/null)" = true ]
 }
 
+# Also when Podman or the store is missing, without creating the store.
+instance_running() {
+  command -v podman >/dev/null && [ -d "$STORE/podman" ] && running
+}
+
 require_running() {
   running || { echo "The server is not running. Run: $prog start" >&2; exit 1; }
 }
@@ -336,7 +341,7 @@ doctor_cmd() {
   bad=0
   if [ -n "$CHOSEN" ] || [ -z "$(installed_instances | grep -v "^$INSTANCE ")" ]; then
     server_doctor || bad=1
-    if command -v podman >/dev/null && [ -d "$STORE/podman" ] && running; then git_identity_check; fi
+    if instance_running; then git_identity_check; fi
   else
     # Several instances: the host once, then what each instance needs.
     # shellcheck disable=SC2086 # list of tools
@@ -368,7 +373,7 @@ instance_doctor() {
     fi
     proc_warning
   fi
-  if command -v podman >/dev/null && [ -d "$STORE/podman" ] && running; then git_identity_check; fi
+  if instance_running; then git_identity_check; fi
   echo "OK    instance $INSTANCE checked"
   return "$bad"
 }
@@ -595,6 +600,8 @@ start_server() {
   [ -z "$TOOLS" ] || echo "Installing $TOOLS if missing..."
   # shellcheck disable=SC2086 # list of tools
   [ -z "$TOOLS" ] || pod exec --user dev orca-pods-server orca-tools $TOOLS || echo "WARNING: could not install PODS_TOOLS ($TOOLS)." >&2
+  # Images an earlier start or update left behind. The store is private, so no other image is touched.
+  pod image prune -f >/dev/null 2>&1 || true
   echo "Server running on 127.0.0.1:$PORT."
 }
 
@@ -949,7 +956,9 @@ uninstall_server() {
   rm -f "$UNIT"
   systemctl --user daemon-reload 2>/dev/null || true
   teardown
-  echo "Service removed, data in $STORE kept. Delete it by hand if needed."
+  # Every instance has its own image store, so this removes no image another instance uses.
+  pod rmi -af >/dev/null 2>&1 || echo "WARNING: could not remove the image, it stays in $STORE/podman." >&2
+  echo "Service and image removed, data in $STORE kept. Delete it by hand if needed."
 }
 
 FAILS=0
@@ -1205,14 +1214,15 @@ Setup
                       pull the image, install the latest Orca and start the server
                       through its systemd unit, also at boot. Copies the git
                       settings of this host you pick, or keeps the ones it has.
-  uninstall           Stop the server and remove its unit. Projects, Orca, pairings
-                      and the Tailscale login stay in the store.
+  uninstall           Stop the server, remove its unit and its image. Projects, Orca,
+                      pairings and the Tailscale login stay in the store.
   login               Log the server in to Tailscale as orca-pods-$INSTANCE.
 
 Running
   start | stop        Start or stop the server. Start loads the firewall first and
                       refuses to run without it.
-  restart             Stop and start. Picks up a new image and changed settings.
+  restart [--yes]     Stop and start. Picks up a new image and changed settings.
+                      Without -i every running instance, after a question.
   status              Whether it runs, Tailscale, Orca versions, paired devices.
   shell [-- CMD]      A shell as dev in the running server, or run CMD there.
 
@@ -1222,10 +1232,13 @@ Devices
   rename ID NAME      Name a paired device.
 
 Updates
-  update              Pull a new image, update PODS_RUNTIMES and PODS_TOOLS,
+  update [--yes]      Pull a new image, update PODS_RUNTIMES and PODS_TOOLS,
                       then print the steps left, such as restart and orca-update.
-  orca-update [VER]   Switch Orca to the latest or the given version. Terminals
+                      Without -i every instance, after a question.
+  orca-update [--yes] [VER]
+                      Switch Orca to the latest or the given version. Terminals
                       keep running, the previous version stays for a rollback.
+                      Without -i every running instance, after a question.
   self-update         Replace this script with the latest release, only when its
                       signature matches allowed_signers next to the settings.
   version             Version of this script. status tells when a newer release
@@ -1306,7 +1319,7 @@ list_instances() {
 
 instance_row() {
   state=stopped devices=-
-  if command -v podman >/dev/null && [ -d "$STORE/podman" ] && running; then
+  if instance_running; then
     state=running
     devices="?"
     if out=$(pod exec --user dev orca-pods-server orca-devices 2>/dev/null); then
@@ -1314,6 +1327,65 @@ instance_row() {
     fi
   fi
   printf '%-16s %-6s %-8s %-8s %s  %s\n' "$INSTANCE" "$PORT" "$state" "$devices" "$STORE" "${SECRETS:--}"
+}
+
+# Without a choice update, restart and orca-update run for every installed instance, unless the
+# instance server is the only one: then nothing changes.
+all_instances_wanted() {
+  [ -z "$CHOSEN" ] || return 1
+  rows=$(installed_instances)
+  [ -n "$rows" ] && [ "$rows" != "$(printf '%s\n' "$rows" | grep "^$INSTANCE ")" ]
+}
+
+# A command for another instance, in its own run of this script. -i where it works, so its hints
+# can be run as printed.
+run_for_instance() { # name config command...
+  name=$1 config=$2
+  shift 2
+  if [ "$config" = "$CONFIG_DIR/$name.env" ]; then
+    "$(readlink -f "$0")" -i "$name" "$@"
+  else
+    PODS_CONFIG=$config PODS_INSTANCE=$name "$(readlink -f "$0")" "$@"
+  fi
+}
+
+# One instance after the other, a failure does not stop the rest. restart and orca-update skip
+# a stopped instance, update pulls its image for the next start.
+for_all_instances() { # command...
+  rows=$(installed_instances)
+  names=$(printf '%s\n' "$rows" | cut -d' ' -f1 | paste -sd, - | sed 's/,/, /g')
+  if [ "$(printf '%s\n' "$rows" | grep -c .)" -gt 1 ] && [ "$ASSUME_YES" != 1 ]; then
+    if [ ! -t 0 ]; then
+      echo "Several instances: $names. Run $1 for all with --yes, or for one: $prog -i NAME $1" >&2
+      exit 1
+    fi
+    printf 'Run %s for all instances (%s)? [y/N] ' "$1" "$names"
+    read -r answer || answer=""
+    case "$answer" in
+      y|Y|yes) ;;
+      *) echo "Nothing changed."; return 0 ;;
+    esac
+  fi
+  results="" failed=0
+  while read -r name config; do
+    echo "Instance $name:"
+    if [ "$1" != update ] && ! for_instance "$name" "$config" instance_running </dev/null; then
+      echo "Not running, skipped."
+      results="$results
+SKIP  $name, not running"
+    elif run_for_instance "$name" "$config" "$@" </dev/null; then
+      results="$results
+OK    $name"
+    else
+      results="$results
+FAIL  $name"
+      failed=$((failed + 1))
+    fi
+  done <<ROWS
+$rows
+ROWS
+  printf '%s\n' "$results"
+  if [ "$failed" -eq 0 ]; then echo "RESULT: all OK"; else echo "RESULT: $failed failed"; return 1; fi
 }
 
 # Without a choice the instance is server. A command does not create it by accident, not even its
@@ -1333,6 +1405,15 @@ require_default() { # command
 }
 
 main() {
+  # --yes right after update, restart or orca-update skips the question before all instances.
+  ASSUME_YES=0
+  case "${1:-} ${2:-}" in
+    "update --yes"|"restart --yes"|"orca-update --yes") ASSUME_YES=1; cmd=$1; shift 2; set -- "$cmd" "$@" ;;
+  esac
+  case "${1:-}" in
+    update|restart|orca-update)
+      if all_instances_wanted; then require_user; for_all_instances "$@"; return; fi ;;
+  esac
   case "${1:-}" in
     ""|help|-h|--help) usage; return ;;
     doctor) doctor_cmd; return ;;

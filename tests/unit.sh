@@ -708,6 +708,63 @@ out=$(cr 'doctor() { echo host; }; secrets_doctor() { :; }; for_instance() { ech
   doctor_cmd' -i work)
 ok "doctor: -i checks that instance only" "$(printf '%s\n' "$out" | head -n 1)" single
 
+# update, restart and orca-update without -i: every installed instance, a failure does not stop the rest.
+ax=$tmp/ax
+aunit() { # name
+  mkdir -p "$ax/config/systemd/user" "$ax/config/orca-pods"
+  printf 'PODS_SECRETS_DIR=/x\n' >"$ax/config/orca-pods/$1.env"
+  printf '[Service]\nEnvironment=PODS_CONFIG=%s\nEnvironment=PODS_INSTANCE=%s\n' "$ax/config/orca-pods/$1.env" "$1" \
+    >"$ax/config/systemd/user/orca-pods-$1.service"
+}
+all() { # arguments of op-server. STOPPED and FAILING name instances.
+  XDG_CONFIG_HOME=$ax/config XDG_DATA_HOME=$ax/data PODS_SOURCED=1 STOPPED=${STOPPED:-} FAILING=${FAILING:-} \
+    sh -c 'unset PODS_CONFIG PODS_INSTANCE PODS_STORE; . ./op-server.sh; set +e
+      require_user() { :; }; prepare_store() { echo "single $INSTANCE"; }
+      update_all() { echo "update $INSTANCE"; }; restart_server() { echo "restart $INSTANCE"; }; orca_update() { echo "orca-update $*"; }
+      for_instance() { case " $STOPPED " in *" $1 "*) return 1 ;; esac; }
+      run_for_instance() { echo "run $1 $3 ${4:-}"; case " $FAILING " in *" $1 "*) return 1 ;; esac; }
+      main "$@"' sh "$@" 2>&1
+}
+aunit server
+ok "all: server alone, as before" "$(all update)" "single server
+update server"
+aunit gh
+out=$(all update </dev/null); rc=$?
+ok "all: several without a terminal need --yes" "$rc:$out" "1:Several instances: gh, server. Run update for all with --yes, or for one: sh -i NAME update"
+out=$(FAILING=gh all update --yes); rc=$?
+ok "all: a failure does not stop the rest" "$rc:$out" "1:Instance gh:
+run gh update 
+Instance server:
+run server update 
+
+FAIL  gh
+OK    server
+RESULT: 1 failed"
+out=$(STOPPED=gh all restart --yes); rc=$?
+ok "all: restart skips a stopped instance" "$rc:$(printf '%s\n' "$out" | grep -e '^run' -e '^SKIP' -e '^RESULT')" "0:run server restart 
+SKIP  gh, not running
+RESULT: all OK"
+out=$(STOPPED=gh all orca-update --yes 1.4.255)
+ok "all: orca-update passes the version, skips a stopped one" "$(printf '%s\n' "$out" | grep -e '^run' -e '^SKIP')" "run server orca-update 1.4.255
+SKIP  gh, not running"
+out=$(STOPPED=gh all update --yes)
+ok "all: update also pulls for a stopped instance" "$(printf '%s\n' "$out" | grep -c '^run ')" 2
+ok "all: -i acts on one instance" "$(all -i gh update)" "single gh
+update gh"
+ok "all: -i takes --yes" "$(all -i gh orca-update --yes 1.4.255)" "single gh
+orca-update 1.4.255"
+rm "$ax/config/systemd/user/orca-pods-server.service" "$ax/config/orca-pods/server.env"
+ok "all: one other instance, no question" "$(all restart </dev/null | grep '^run')" "run gh restart "
+ok "all: status stays with one instance" "$(all status)" "No instance server. Installed: gh. Pick one: sh -i NAME status"
+
+# Images: after a start the leftovers go, uninstall removes the image of the instance.
+ok "start: prunes images after the server runs" "$(sed -n '/^start_server() {/,/^}/p' op-server.sh | grep -A1 'pod image prune -f' | tail -n 1)" '  echo "Server running on 127.0.0.1:$PORT."'
+out=$(L=$tmp/un.log PODS_SOURCED=1 sh -c '. ./op-server.sh; set +e
+  systemctl() { :; }; teardown() { echo teardown >>"$L"; }; pod() { echo "pod $*" >>"$L"; }; uninstall_server' 2>&1)
+ok "uninstall: removes the image after the containers" "$(cat "$tmp/un.log")" "teardown
+pod rmi -af"
+case "$out" in "Service and image removed, data in "*) r=ok ;; *) r=bad ;; esac; ok "uninstall: says the image is gone" "$r" ok
+
 # Every DEPRECATED(<id>) comment has an entry in DEPRECATED.md and every entry still a comment.
 marked=$(grep -rhoE --exclude-dir=.git --exclude-dir=dist --exclude-dir=.local --exclude=DEPRECATED.md \
   'DEPRECATED\([a-z0-9-]+\)' . | sed 's/^DEPRECATED(\(.*\))$/\1/' | sort -u)
