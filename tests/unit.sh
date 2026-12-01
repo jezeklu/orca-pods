@@ -522,6 +522,12 @@ ok "git: doctor warns about a running server without an email" "$r" ok
 out=$(PODS_STORE=$tmp/gd gitrun /dev/null "$tmp/srv3.gitconfig" 'podman() { :; }; server_doctor() { :; }; running() { :; }; doctor_cmd')
 ok "git: doctor is quiet when git can commit" "$out" ""
 ok "git: status checks git" "$(sed -n '/^show_status() {/,/^}/p' op-server.sh | grep -c '^  git_identity_check$')" 1
+# Every DEPRECATED(<id>) comment has an entry in DEPRECATED.md and every entry still a comment.
+marked=$(grep -rhoE --exclude-dir=.git --exclude-dir=dist --exclude-dir=.local --exclude=DEPRECATED.md \
+  'DEPRECATED\([a-z0-9-]+\)' . | sed 's/^DEPRECATED(\(.*\))$/\1/' | sort -u)
+listed=$(sed -n 's/^| `\([a-z0-9-]*\)` |.*/\1/p' DEPRECATED.md | sort -u)
+ok "deprecated: comments and entries match" "$marked" "$listed"
+ok "deprecated: every entry has a valid id" "$(printf '%s' "$listed" | grep -c .)" "$(grep -c '^| `' DEPRECATED.md)"
 ok "git: what dev wrote loses its control characters" "$(printf 'a\033]0;x\007b\tc\n' | gitrun /dev/null /dev/null 'printable')" "a]0;xbc"
 
 # prepare_dirs runs as root of the user namespace in a home that dev controls, so it follows no link.

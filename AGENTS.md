@@ -16,6 +16,7 @@ Everything in the repository is in English: code, comments, script output, docum
 - `dev.sh`: runs the client with a locally built image from `.local/` and paths from `client.env`.
 - `test.sh`, `tests/`: all tests, see below.
 - `sign-release.sh`: on the host, signs and publishes the release CI drafted for a tag. Signing never moves into CI.
+- `DEPRECATED.md`: what is kept only for compatibility and when it can go, see [CONTRIBUTING.md](CONTRIBUTING.md#deprecations).
 
 ## Code style
 
