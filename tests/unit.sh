@@ -44,7 +44,7 @@ mkdir -p "$tmp/doctor-bin"
 for t in awk grep id dirname readlink sort head tail cat sed tr mkdir; do
   ln -sf "$(command -v "$t")" "$tmp/doctor-bin/$t"
 done
-for t in podman pasta nft setfacl getfacl ip curl ssh-keygen git systemctl loginctl gocryptfs; do
+for t in podman pasta nft setfacl getfacl ip curl ssh-keygen git systemctl loginctl ss gocryptfs; do
   ln -sf "$(command -v true)" "$tmp/doctor-bin/$t"
 done
 doctor_out() { # role, tool to leave out
@@ -52,7 +52,7 @@ doctor_out() { # role, tool to leave out
   DB=$tmp/doctor-bin PODS_SOURCED=1 sh -c ". ./op-$1.sh; PATH=\$DB; main doctor" 2>&1
   ln -sf "$(command -v true)" "$tmp/doctor-bin/$2"
 }
-for t in ip curl ssh-keygen git systemctl loginctl; do
+for t in ip curl ssh-keygen git systemctl loginctl ss; do
   case "$(doctor_out server "$t")" in *"FAIL  missing $t"*) r=ok ;; *) r=bad ;; esac; ok "server doctor: missing $t" "$r" ok
 done
 for t in ip curl ssh-keygen gocryptfs; do
@@ -627,9 +627,86 @@ ok "default missing: help still works" "$(dflt help | grep -c '^Usage: ')" 1
 mv "$ix/server.env" "$ix/config/orca-pods/server.env"
 ok "default present: runs as before" "$(dflt status)" "prepared
 status"
-for cmd in version packages self-update; do
-  out=$(dflt -i gh "$cmd"); ok "-i: $cmd refused" "$?:$out" "1:$cmd is the same for every instance, run it without -i."
+for cmd in version packages self-update create instances; do
+  out=$(dflt -i gh "$cmd"); ok "-i: $cmd refused" "$?:$out" "1:$cmd takes no -i, it is not about one instance."
 done
+
+# create: a free port, an own secrets folder, then install. instances and doctor across instances.
+cx=$tmp/cx
+cr() { # code, arguments
+  code=$1; shift
+  XDG_CONFIG_HOME=${CXC:-$cx/config} XDG_DATA_HOME=$cx/data PODS_SOURCED=1 \
+    sh -c 'unset PODS_CONFIG PODS_INSTANCE PODS_STORE; . ./op-server.sh; set +e
+      ss() { printf "LISTEN 0 4096 127.0.0.1:6771 0.0.0.0:*\nLISTEN 0 4096 [::]:22 [::]:*\n"; }
+      install_new() { echo "install $1"; }; '"$code" sh "$@" 2>&1
+}
+cunit() { # name config
+  mkdir -p "$cx/config/systemd/user"
+  printf '[Service]\nEnvironment=PODS_CONFIG=%s\nEnvironment=PODS_INSTANCE=%s\n' "$2" "$1" >"$cx/config/systemd/user/orca-pods-$1.service"
+}
+mkdir -p "$cx/config/orca-pods"
+printf 'PODS_SECRETS_DIR=/x\n' >"$cx/config/orca-pods/server.env"
+printf 'PODS_PORT=6770\n' >"$cx/config/orca-pods/gh.env"
+printf 'PODS_PORT=6772\n' >"$cx/config/orca-pods/client.env"
+ok "port: settings, listening sockets, client.env ignored" "$(cr free_port)" 6772
+printf 'PODS_PORT=6772\n' >"$cx/elsewhere.env"; cunit far "$cx/elsewhere.env"
+ok "port: settings of an installed instance elsewhere" "$(cr free_port)" 6773
+out=$(cr 'create_instance "$1"' work); rc=$?
+ok "create: installs the new instance" "$rc:$(printf '%s\n' "$out" | tail -n 1)" "0:install work"
+ok "create: settings" "$(cat "$cx/config/orca-pods/work.env")" "PODS_INSTANCE=\"work\"
+PODS_PORT=6773
+PODS_SECRETS_DIR=\"$cx/data/orca-pods/secrets.d/work\""
+ok "create: secrets only for the owner" "$(stat -c %a "$cx/data/orca-pods/secrets.d/work")" 700
+cr 'create_instance "$1"' other >/dev/null
+ok "create: the next one gets the next port" "$(grep PODS_PORT "$cx/config/orca-pods/other.env")" "PODS_PORT=6774"
+ok "create: two instances, two secrets folders" "$(grep -h PODS_SECRETS_DIR "$cx/config/orca-pods/work.env" "$cx/config/orca-pods/other.env" | sort -u | grep -c .)" 2
+out=$(cr 'create_instance "$1"' work); ok "create: existing settings refused" $? 1
+mkdir -p "$cx/data/orca-pods/old"
+out=$(cr 'create_instance "$1"' old); ok "create: existing data refused" "$?:$(test -e "$cx/config/orca-pods/old.env" && echo written)" 1:
+cunit taken "$cx/none.env"
+out=$(cr 'create_instance "$1"' taken); ok "create: installed name refused" $? 1
+for n in '' client secrets 'A' 'a/b' '-x'; do
+  out=$(cr 'create_instance "$1"' "$n"); ok "create: name '$n' refused" $? 1
+done
+rm -f "$cx/config/systemd/user/orca-pods-taken.service"
+
+# instances: one row per installed instance, from its own settings.
+ok "instances: none installed" "$(CXC=$tmp/empty cr list_instances)" "No instance installed. Run: sh install, or: sh create NAME"
+cunit work "$cx/config/orca-pods/work.env"; cunit gone "$cx/config/orca-pods/gone.env"
+out=$(cr 'for_instance() { echo "row $1 $2 $3"; }; list_instances')
+ok "instances: header" "$(printf '%s\n' "$out" | head -n 1)" "NAME             PORT   STATE    DEVICES  STORE  SECRETS"
+ok "instances: a row from each instance" "$(printf '%s\n' "$out" | grep -c "^row work $cx/config/orca-pods/work.env instance_row$")" 1
+case "$out" in *"gone             -      no settings -        $cx/config/orca-pods/gone.env is missing"*) r=ok ;; *) r=bad ;; esac
+ok "instances: missing settings shown" "$r" ok
+row() { # running? orca-devices output
+  R=$1 D=$2 XDG_CONFIG_HOME=$cx/config XDG_DATA_HOME=$cx/data PODS_SOURCED=1 PODS_CONFIG=$cx/config/orca-pods/work.env \
+    PODS_INSTANCE=work sh -c 'unset PODS_STORE; . ./op-server.sh; mkdir -p "$STORE/podman"
+      podman() { :; }; running() { [ "$R" = 1 ]; }; pod() { printf "%s\n" "$D"; }; instance_row'
+}
+ok "instances: running row" "$(row 1 "978c2014  laptop  paired
+1234abcd  phone  paired")" "work             6773   running  2        $cx/data/orca-pods/work  $cx/data/orca-pods/secrets.d/work"
+ok "instances: no devices" "$(row 1 'No paired devices.' | awk '{ print $4 }')" 0
+ok "instances: stopped row" "$(row 0 '' | awk '{ print $3, $4 }')" "stopped -"
+
+# doctor across instances: a port twice and missing settings fail.
+out=$(cr instances_doctor); rc=$?
+ok "doctor: missing settings fail" "$rc:$out" "1:FAIL  instance gone: its settings $cx/config/orca-pods/gone.env are missing. Remove it: sh -i gone uninstall"
+rm -f "$cx/config/systemd/user/orca-pods-gone.service"
+ok "doctor: distinct ports pass" "$(cr instances_doctor; echo "rc=$?")" "rc=0"
+cunit dup "$cx/config/orca-pods/work.env"
+out=$(cr instances_doctor); rc=$?
+case "$rc:$out" in "1:FAIL  instances"*" use the same port 6773"*) r=ok ;; *) r=bad ;; esac; ok "doctor: a port twice fails" "$r" ok
+rm -f "$cx/config/systemd/user/orca-pods-dup.service"
+out=$(cr 'doctor() { echo host; }; secrets_doctor() { :; }; for_instance() { echo "each $1 $3"; }; server_doctor() { echo single; }
+  doctor_cmd')
+ok "doctor: several instances, the host once and each instance" "$out" "host
+Instance far:
+each far instance_doctor
+Instance work:
+each work instance_doctor"
+out=$(cr 'doctor() { echo host; }; secrets_doctor() { :; }; for_instance() { echo "each $1"; }; server_doctor() { echo single; }
+  doctor_cmd' -i work)
+ok "doctor: -i checks that instance only" "$(printf '%s\n' "$out" | head -n 1)" single
 
 # Every DEPRECATED(<id>) comment has an entry in DEPRECATED.md and every entry still a comment.
 marked=$(grep -rhoE --exclude-dir=.git --exclude-dir=dist --exclude-dir=.local --exclude=DEPRECATED.md \

@@ -241,13 +241,16 @@ Without the file, `install` creates it with `PODS_SECRETS_DIR` only. Later chang
 
 Besides `PODS_SECRETS_DIR`, the container gets nothing from the host. `install` copies the git settings you pick, see [Git and GitHub](#git-and-github). Skills are not shared with the host, see [Skills](#skills) and [What the containers get from the host](#what-the-containers-get-from-the-host).
 
-**Several instances.** Each instance has its own store, network namespace, firewall and systemd unit. A second one needs its own settings file `~/.config/orca-pods/<instance>.env` with a different `PODS_PORT`. `-i <instance>` before the command picks it:
+**Several instances.** Each instance has its own store, image, network namespace, firewall, secrets folder and systemd unit, for example one for personal and one for work projects. `create` writes the settings `~/.config/orca-pods/<instance>.env` with the first free port from 6769 up and its own secrets folder, then installs it. `-i <instance>` before a command picks the instance:
 
 ```bash
-printf 'PODS_PORT=6770\nPODS_SECRETS_DIR="%s"\n' "$HOME/.local/share/orca-pods/secrets.d/work" >~/.config/orca-pods/work.env
-op-server -i work install
+op-server create work       # settings, secrets folder, then install
+op-server instances         # name, port, state, paired devices, data and secrets folder
 op-server -i work status
+op-server -i work pair
 ```
+
+`doctor` checks every installed instance and fails when two of them use one port or an instance lost its settings.
 
 Without `-i` the instance is `server` with `server.env`. When it does not exist, a command fails and names the installed instances instead of creating an empty one. `PODS_CONFIG` still picks a settings file anywhere, together with `-i` it must name the same file. The names `client` and `secrets` are taken.
 

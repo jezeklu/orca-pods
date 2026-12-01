@@ -74,6 +74,8 @@ SERVER_IMAGE=orca-pods
 HOME_DIR="$STORE/home"
 STATE_DIR="$STORE/state"
 UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+# Where -i and create look for the settings of an instance.
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/orca-pods"
 UNIT="$UNIT_DIR/orca-pods-$INSTANCE.service"
 
 # The image PATH starts in the home of dev, which dev controls. Root gets a fixed one.
@@ -132,6 +134,17 @@ instance_secrets() { # config
 instance_store() { # name config
   # shellcheck disable=SC1090
   ( unset PODS_STORE; [ ! -f "$2" ] || . "$2" >/dev/null 2>&1; echo "${PODS_STORE:-$DATA_HOME/orca-pods}/$1" ) 2>/dev/null || true
+}
+
+instance_port() { # config
+  # shellcheck disable=SC1090
+  ( unset PODS_PORT; [ ! -f "$1" ] || . "$1" >/dev/null 2>&1; echo "${PODS_PORT:-6769}" ) 2>/dev/null || true
+}
+
+# Runs a function of this script for another instance, in a fresh shell that loads its settings
+# the way its unit does. Its hints name the instance.
+for_instance() { # name config function
+  PODS_SOURCED=1 PODS_CONFIG=$2 PODS_INSTANCE=$1 sh -c '. "$0"; prog="$prog -i $1"; "$2"' "$(readlink -f "$0")" "$1" "$3"
 }
 
 # True when the paths are the same or one is inside the other. Both resolved.
@@ -295,8 +308,9 @@ nested_live_map() {
   return 1
 }
 
-# git copies the git settings of the host at install, systemctl and loginctl run the unit.
-SERVER_TOOLS="git systemctl loginctl"
+# git copies the git settings of the host at install, systemctl and loginctl run the unit,
+# ss tells create which ports are taken.
+SERVER_TOOLS="git systemctl loginctl ss"
 SERVER_PACKAGES="git systemd"
 
 # The shared doctor stays as it is, the client and other roles call it too.
@@ -320,9 +334,64 @@ server_doctor() {
 # A running server also tells whether its git can commit, install does that check on its own.
 doctor_cmd() {
   bad=0
-  server_doctor || bad=1
-  if command -v podman >/dev/null && [ -d "$STORE/podman" ] && running; then git_identity_check; fi
+  if [ -n "$CHOSEN" ] || [ -z "$(installed_instances | grep -v "^$INSTANCE ")" ]; then
+    server_doctor || bad=1
+    if command -v podman >/dev/null && [ -d "$STORE/podman" ] && running; then git_identity_check; fi
+  else
+    # Several instances: the host once, then what each instance needs.
+    # shellcheck disable=SC2086 # list of tools
+    doctor $SERVER_TOOLS || bad=1
+    secrets_doctor
+    installed_instances | {
+      failed=0
+      while read -r name config; do
+        echo "Instance $name:"
+        for_instance "$name" "$config" instance_doctor || failed=1
+      done
+      exit "$failed"
+    } || bad=1
+  fi
+  instances_doctor || bad=1
   return "$bad"
+}
+
+# The checks of one instance that the host part does not cover.
+instance_doctor() {
+  bad=0
+  if [ "$CONTAINERS" = 1 ]; then
+    if nested_ids_files; then
+      require_user
+      prepare_store
+      nested_live_map || bad=1
+    else
+      bad=1
+    fi
+    proc_warning
+  fi
+  if command -v podman >/dev/null && [ -d "$STORE/podman" ] && running; then git_identity_check; fi
+  echo "OK    instance $INSTANCE checked"
+  return "$bad"
+}
+
+# Installed instances that cannot start: a port twice, or a unit whose settings are gone.
+instances_doctor() {
+  installed_instances | {
+    failed=0
+    while read -r name config; do
+      [ -f "$config" ] && continue
+      echo "FAIL  instance $name: its settings $config are missing. Remove it: $prog -i $name uninstall"
+      failed=1
+    done
+    exit "$failed"
+  } || return 1
+  clashes=$(installed_instances | while read -r name config; do
+    printf '%s %s\n' "$(instance_port "$config")" "$name"
+  done | awk '{ n[$1]++; names[$1] = names[$1] " " $2 } END { for (p in n) if (n[p] > 1) print p ":" names[p] }')
+  [ -n "$clashes" ] || return 0
+  printf '%s\n' "$clashes" | while IFS=: read -r port names; do
+    echo "FAIL  instances$names use the same port $port, only one of them can start. Change PODS_PORT."
+  done
+  return 1
 }
 
 # Read access for dev only, the default ACL covers files added later.
@@ -1125,7 +1194,11 @@ Usage: ${0##*/} [-i NAME] COMMAND
 
 Instances
   -i, --instance NAME Run COMMAND for instance NAME, set up in
-                      ${XDG_CONFIG_HOME:-$HOME/.config}/orca-pods/NAME.env. Without it: server.
+                      $CONFIG_DIR/NAME.env. Without it: server.
+  create NAME         Create the settings of a new instance with a free port and
+                      its own secrets folder, then install it.
+  instances           List the installed instances: port, state, paired devices,
+                      data and secrets folder.
 
 Setup
   install             Check requirements, create the settings and the secrets folder,
@@ -1173,6 +1246,76 @@ More      https://github.com/jezeklu/orca-pods#readme
 USAGE
 }
 
+# The first port from 6769 up that no settings file names and nothing listens on.
+free_port() {
+  used=$({
+    for file in "$CONFIG_DIR"/*.env; do
+      [ -f "$file" ] && [ "${file##*/}" != client.env ] || continue
+      instance_port "$file"
+    done
+    installed_instances | while read -r name config; do instance_port "$config"; done
+    ss -Hltn | awk '{ n = split($4, a, ":"); print a[n] }'
+  } | sort -un)
+  port=6769
+  while printf '%s\n' "$used" | grep -qx "$port"; do port=$((port + 1)); done
+  echo "$port"
+}
+
+# Settings for a new instance with its own port and secrets folder, then install runs for it.
+create_instance() { # name
+  name=${1:-}
+  case "$name" in
+    ""|*[!a-z0-9-]*|-*) echo "Usage: $prog create NAME, NAME in lowercase letters, digits and dashes." >&2; exit 1 ;;
+    client|secrets) echo "The instance name $name is taken." >&2; exit 1 ;;
+  esac
+  config="$CONFIG_DIR/$name.env"
+  [ ! -e "$config" ] || { echo "$config already exists. Install it: $prog -i $name install" >&2; exit 1; }
+  store=$(instance_store "$name" "$config")
+  [ ! -e "$store" ] || { echo "$store already exists, it holds the data of an instance $name." >&2; exit 1; }
+  [ ! -e "$UNIT_DIR/orca-pods-$name.service" ] || { echo "Instance $name is installed already." >&2; exit 1; }
+  port=$(free_port)
+  secrets="$DATA_HOME/orca-pods/secrets.d/$name"
+  if [ -d "$secrets" ]; then
+    echo "Using the existing secrets folder $secrets."
+  else
+    mkdir -p "$secrets"
+    chmod 700 "$secrets"
+  fi
+  mkdir -p "$(dirname "$config")"
+  printf 'PODS_INSTANCE="%s"\nPODS_PORT=%s\nPODS_SECRETS_DIR="%s"\n' "$name" "$port" "$secrets" >"$config"
+  echo "Created $config with port $port. If the install stops, run it again: ${0##*/} -i $name install"
+  install_new "$name"
+}
+
+install_new() { # name
+  exec "$(readlink -f "$0")" -i "$1" install
+}
+
+list_instances() {
+  rows=$(installed_instances)
+  [ -n "$rows" ] || { echo "No instance installed. Run: $prog install, or: $prog create NAME"; return 0; }
+  printf '%-16s %-6s %-8s %-8s %s\n' NAME PORT STATE DEVICES "STORE  SECRETS"
+  printf '%s\n' "$rows" | while read -r name config; do
+    if [ -f "$config" ]; then
+      for_instance "$name" "$config" instance_row
+    else
+      printf '%-16s %-6s %-8s %-8s %s\n' "$name" - "no settings" - "$config is missing"
+    fi
+  done
+}
+
+instance_row() {
+  state=stopped devices=-
+  if command -v podman >/dev/null && [ -d "$STORE/podman" ] && running; then
+    state=running
+    devices="?"
+    if out=$(pod exec --user dev orca-pods-server orca-devices 2>/dev/null); then
+      devices=$(printf '%s\n' "$out" | grep -v -x -e 'No paired devices.' -e '' | wc -l | tr -d ' ')
+    fi
+  fi
+  printf '%-16s %-6s %-8s %-8s %s  %s\n' "$INSTANCE" "$PORT" "$state" "$devices" "$STORE" "${SECRETS:--}"
+}
+
 # Without a choice the instance is server. A command does not create it by accident, not even its
 # empty store, so after a rename the old name fails instead of starting from nothing.
 require_default() { # command
@@ -1193,12 +1336,14 @@ main() {
   case "${1:-}" in
     ""|help|-h|--help) usage; return ;;
     doctor) doctor_cmd; return ;;
-    packages|self-update|version)
-      [ -z "$SELECTED" ] || { echo "$1 is the same for every instance, run it without -i." >&2; exit 1; } ;;
+    packages|self-update|version|create|instances)
+      [ -z "$SELECTED" ] || { echo "$1 takes no -i, it is not about one instance." >&2; exit 1; } ;;
     install|uninstall|start|stop|cleanup|restart|status|login|shell|pair|unpair|rename|update|orca-update|test)
       require_default "$1" ;;
   esac
   [ "${1:-}" != packages ] || { packages_cmd "$SERVER_PACKAGES"; return; }
+  [ "${1:-}" != instances ] || { list_instances; return; }
+  [ "${1:-}" != create ] || { require_user; create_instance "${2:-}"; return; }
   require_user
   prepare_store
   case "${1:-}" in
