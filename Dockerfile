@@ -65,9 +65,11 @@ RUN curl -fsSLo /usr/share/keyrings/githubcli-archive-keyring.gpg \
     && mkdir -p /etc/orca-pods && touch /etc/orca-pods/host.gitconfig \
     && echo 'eval "$(mise activate bash)"' >> /etc/bash.bashrc \
     && echo '. /usr/local/lib/orca-pods/secrets-env.sh' >> /etc/bash.bashrc \
-    # Containers inside the server run without no-new-privileges, so no file may be setuid or setgid.
+    # Containers inside the server run without no-new-privileges, so no file may be setuid or setgid
+    # or carry file capabilities, such as the PTP helper of GStreamer that the WebKit libraries bring.
     # newuidmap and newgidmap get file capabilities instead.
     && find / -xdev -type f -perm /6000 -exec chmod ug-s {} + \
+    && find / -xdev -type f -exec getcap {} + | awk '{ print $1 }' | xargs -r setcap -r \
     && setcap cap_setuid=ep /usr/bin/newuidmap && setcap cap_setgid=ep /usr/bin/newgidmap
 COPY server/bin/ /usr/local/bin/
 COPY server/gitconfig /etc/gitconfig
