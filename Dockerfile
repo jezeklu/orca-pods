@@ -36,7 +36,7 @@ RUN curl -fsSLo /usr/share/keyrings/githubcli-archive-keyring.gpg \
     && echo "deb [signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
       > /etc/apt/sources.list.d/github-cli.list \
     && apt-get update && apt-get install -y --no-install-recommends \
-      gh mc htop ripgrep build-essential python3 xvfb xauth dbus-x11 procps \
+      gh glab mc htop ripgrep build-essential python3 xvfb xauth dbus-x11 procps \
       unzip xz-utils file openssl libxss1 libxfixes3 vim bash-completion \
       podman passt uidmap nftables acl netavark aardvark-dns crun libcap2-bin podman-docker shellcheck \
     && curl -fsSL --retry 5 "https://github.com/astral-sh/uv/releases/download/$UV_VERSION/uv-x86_64-unknown-linux-gnu.tar.gz" -o /tmp/uv.tar.gz \
@@ -56,7 +56,9 @@ RUN curl -fsSLo /usr/share/keyrings/githubcli-archive-keyring.gpg \
     && mkdir /opt/node && tar xJf "/tmp/node-$NODE-linux-x64.tar.xz" --strip-components=1 -C /opt/node \
     && export PATH="/opt/node/bin:$PATH" \
     && npm install -g --prefix /usr/local pnpm @anthropic-ai/claude-code @openai/codex opencode-ai \
-    && npx -y playwright install-deps chromium \
+    # Libraries for every Playwright browser, projects test with Firefox and WebKit too. They follow
+    # the Playwright of the image build, a project with a much newer one may need more.
+    && npx -y playwright install-deps \
     && rm -rf /var/lib/apt/lists/* /tmp/* /root/.npm /root/.cache \
     && mkdir -p /secrets \
     # DEPRECATED(host-gitconfig): scripts before v0.4.0 mount ~/.gitconfig of the host here, see DEPRECATED.md.

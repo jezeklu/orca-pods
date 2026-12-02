@@ -150,3 +150,20 @@ sed 's#/usr/bin/gh#/tmp/fake-gh#' "$(command -v gh)" >/tmp/gh-test
 cd /tmp
 [ "$(bash /tmp/gh-test pr list)" = token-default ] || fail "gh default"
 pass "gh picks the token"
+# glab: the token of the host of origin or of GITLAB_HOST, the host goes along.
+printf '#!/bin/sh\necho "$GITLAB_HOST $GITLAB_TOKEN"\n' >/tmp/fake-glab
+chmod +x /tmp/fake-glab
+sed 's#/usr/bin/glab#/tmp/fake-glab#' "$(command -v glab)" >/tmp/glab-test
+cd ~/proj
+for url in git@git.internal.example:group/app.git https://git.internal.example/group/app.git ssh://git@git.internal.example/group/app.git; do
+  git remote set-url origin "$url"
+  [ "$(bash /tmp/glab-test mr list)" = "git.internal.example token-internal" ] || fail "glab by origin $url"
+done
+git remote set-url origin https://git.internal.example:8443/group/app.git
+[ "$(bash /tmp/glab-test mr list)" = "git.internal.example:8443 token-port" ] || fail "glab by origin with a port"
+git remote set-url origin https://other.internal.example/group/app.git
+[ "$(bash /tmp/glab-test mr list)" = " " ] || fail "glab got a token for a host without one"
+[ "$(GITLAB_HOST=https://git.internal.example bash /tmp/glab-test mr list)" = "git.internal.example token-internal" ] || fail "glab by GITLAB_HOST"
+git remote set-url origin git@github.com:example-org/app.git
+cd /tmp
+pass "glab picks the token of the GitLab host"
