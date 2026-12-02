@@ -127,6 +127,12 @@ done
 orca=$(pgrep -u dev -o -x orca-ide)
 tr '\0' '\n' <"/proc/$orca/environ" | grep -q '^EXAMPLE_TOKEN=' || fail "Orca lacks the variables"
 pass "secrets: HTTPS rewrite of other hosts and variables in every shell and in Orca"
+# An SSH remote without a token ends soon and says why, instead of waiting for the dropped port 22.
+start=$(date +%s)
+out=$(git ls-remote git@192.0.2.1:example-org/app.git 2>&1) && fail "SSH through the firewall"
+[ $(($(date +%s) - start)) -lt 40 ] || fail "SSH waited for the timeout"
+case "$out" in *"SSH to 192.0.2.1 failed. Put a token into the secrets folder on the host as git/192.0.2.1.token"*) ;; *) fail "SSH hint: $out" ;; esac
+pass "SSH remote without a token ends with a hint"
 bundle=$HOME/.local/state/orca-pods/ca-bundle.crt
 [ "$(grep -c 'BEGIN CERTIFICATE' "$bundle")" = $(($(grep -c 'BEGIN CERTIFICATE' /etc/ssl/certs/ca-certificates.crt) + 1)) ] \
   || fail "the bundle holds the system CAs and the own one"

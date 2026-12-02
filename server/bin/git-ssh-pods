@@ -1,0 +1,15 @@
+#!/bin/sh
+# SSH for git. The firewall drops port 22 unless PODS_ALLOW lists it, and ssh would wait minutes for
+# the timeout. A host with a token in the secrets folder never gets here, its remotes go over HTTPS.
+# git calls: git-ssh-pods [options] [user@]host command
+[ "$#" -ge 2 ] || exec ssh "$@"
+# The host is the argument before the command, the last one.
+target="" last=""
+for arg in "$@"; do target=$last; last=$arg; done
+host=${target#*@}
+rc=0
+ssh -o ConnectTimeout=10 "$@" || rc=$?
+if [ "$rc" = 255 ]; then
+  echo "SSH to $host failed. Put a token into the secrets folder on the host as git/$host.token, then git uses HTTPS, or list $host:22 in PODS_ALLOW." >&2
+fi
+exit "$rc"

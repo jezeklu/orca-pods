@@ -1421,7 +1421,7 @@ run_tests() {
   inside "read-only root" '! touch /usr/x && ! touch /etc/x'
   inside "host home not visible" "test ! -e '$HOME' || test '$HOME' = /home/dev"
   inside "no other host data mounted" '! grep -E " /(mnt|media|host)" /proc/mounts'
-  inside "orca-pods files in the image" 'command -v orca-update orca-restart orca-pair orca-ca git-credential-pods gh && test -r /usr/local/lib/orca-pods/secrets-env.sh'
+  inside "orca-pods files in the image" 'command -v orca-update orca-restart orca-pair orca-ca git-credential-pods git-ssh-pods gh && test -r /usr/local/lib/orca-pods/secrets-env.sh'
   tailscale_state >/dev/null || true
   inside "programs in ~/.local/bin run for dev" 'test -s /tmp/planted-30100'
   ran=$(pod exec --user dev orca-pods-server /bin/cat /tmp/planted-0 2>/dev/null | sort -u | tr '\n' ' ')
