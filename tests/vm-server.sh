@@ -4,6 +4,10 @@
 # In a VM: server role, then a real install with the systemd unit.
 set -eux
 sudo loginctl enable-linger "$(id -un)"
+# The seed server of tests/vm.sh on the host of QEMU stays up during the test. The same host answers
+# on 20222 too, through the SSH forward, which must stay blocked.
+PODS_ALLOW="allowed.internal.example:20280"
+export PODS_ALLOW
 tests/server.sh
 cfg=$PWD/.local/vm-server.env
 sec=$PWD/.local/vm-secrets
@@ -14,6 +18,7 @@ PODS_STORE="$PWD/.local"
 PODS_PORT=16769
 PODS_PULL=0
 PODS_SECRETS_DIR="$sec"
+PODS_ALLOW="$PODS_ALLOW"
 CFG
 # The unit reads only the settings file.
 [ -z "${PODS_CONTAINERS:-}" ] || echo "PODS_CONTAINERS=$PODS_CONTAINERS" >>"$cfg"
@@ -36,6 +41,13 @@ for _ in $(seq 60); do
   sleep 2
 done
 curl -sS -m 10 -o /dev/null -w 'port from the host: %{http_code}\n' http://127.0.0.1:16769/
+printf '%s\n' "$st" | grep -qx '  Allowed   allowed.internal.example:20280 at 10.0.2.2'
+./op-server.sh shell -- curl -sS -m 6 -o /dev/null http://allowed.internal.example:20280/ </dev/null
+echo "OK    the allowed target by name"
+if ./op-server.sh shell -- timeout 8 bash -c 'exec 3<>/dev/tcp/10.0.2.2/20222' </dev/null 2>/dev/null; then
+  echo "FAIL  another port of the allowed address is open"; exit 1
+fi
+echo "OK    another port of the allowed address blocked"
 systemctl --user stop orca-pods-server-test.service
 ./op-server.sh uninstall
 [ ! -e "$HOME/.config/systemd/user/orca-pods-server-test.service" ]

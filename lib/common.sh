@@ -91,8 +91,11 @@ host_443_targets() { # address-of-the-default-route
 
 # The own addresses of the host get a rule of their own: a public one is in no private range, and
 # nft refuses overlapping elements in one set.
-firewall_rules() {
+# The server passes the internal targets of PODS_ALLOW as "address port" lines. They come before
+# every drop, so exactly these pairs reach the LAN or the VPN, nothing else on the same address.
+firewall_rules() { # [allowed "address port" lines]
   own=$(host_addresses | paste -sd, - | sed 's/,/, /g')
+  allowed=$(printf '%s\n' "${1:-}" | awk 'NF == 2 { printf "%s%s . %s", sep, $1, $2; sep = ", " }')
   cat <<'NFT'
 destroy table inet orca_pods
 
@@ -101,6 +104,9 @@ table inet orca_pods {
     type filter hook forward priority filter - 10; policy accept;
     iifname != "br-orca-pods" return
     meta nfproto ipv6 drop
+NFT
+  [ -z "$allowed" ] || echo "    ip daddr . tcp dport { $allowed } accept"
+  cat <<'NFT'
     ip daddr {
       0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16,
       172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15,

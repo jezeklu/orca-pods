@@ -91,6 +91,15 @@ done
 ( PODS_SOURCED=1 PODS_RUNTIMES='node@24 python@3.13 go@1.25' sh -c '. ./op-server.sh' ) >/dev/null 2>&1
 ok "PODS_RUNTIMES list accepted" $? 0
 
+for allow in 'git.internal.example' 'git.internal.example:0' 'git.internal.example:65536' 'git.internal.example:0443' \
+  'git.internal.example:1234567' ':443' 'git.internal.example:' 'a:b:443' '-x:443' '.x:443' 'x.:443' 'a..b:443' \
+  'GIT.example:443' 'x;id:443' '*:443' 'x:443,y:443'; do
+  ( PODS_SOURCED=1 PODS_ALLOW=$allow sh -c '. ./op-server.sh' ) >/dev/null 2>&1
+  ok "PODS_ALLOW '$allow' rejected" $? 1
+done
+( PODS_SOURCED=1 PODS_ALLOW='git.internal.example:443 10.0.0.5:8443  db-1.internal.example:65535' sh -c '. ./op-server.sh' ) >/dev/null 2>&1
+ok "PODS_ALLOW list accepted" $? 0
+
 for audio in 2 yes ' '; do
   ( PODS_SOURCED=1 PODS_AUDIO=$audio sh -c '. ./op-client.sh' ) >/dev/null 2>&1
   ok "PODS_AUDIO '$audio' rejected" $? 1
@@ -123,6 +132,58 @@ rules=$(firewall_rules)
 for want in 'iifname "br-orca-pods" drop' 'tcp dport 443 accept' '192.168.0.0/16' 'meta nfproto ipv6 drop'; do
   case "$rules" in *"$want"*) r=ok ;; *) r=bad ;; esac; ok "firewall: $want" "$r" ok
 done
+
+# Allowed targets: before every drop and only as address and port pairs. Without them nothing changes,
+# the client calls firewall_rules without an argument.
+rules=$(firewall_rules "10.0.0.5 8443
+192.168.1.9 22")
+allow_line=$(printf '%s\n' "$rules" | grep -n 'ip daddr . tcp dport { 10.0.0.5 . 8443, 192.168.1.9 . 22 } accept' | cut -d: -f1)
+first_drop=$(printf '%s\n' "$rules" | grep -n '^    ip daddr {' | head -n 1 | cut -d: -f1)
+ok "firewall: allowed pairs before the drops" "$([ -n "$allow_line" ] && [ "$allow_line" -lt "$first_drop" ] && echo yes)" yes
+ok "firewall: one allow rule" "$(printf '%s\n' "$rules" | grep -c 'tcp dport {')" 1
+ok "firewall: unchanged without targets" "$(firewall_rules "")" "$(firewall_rules)"
+case "$(firewall_rules)" in *"tcp dport {"*) r=bad ;; *) r=ok ;; esac; ok "firewall: no allow rule without targets" "$r" ok
+
+# Lookup on the host: the first address, literals as they are, a missing name stays out with a warning.
+allow_run() { # PODS_ALLOW function
+  PODS_SOURCED=1 PODS_ALLOW=$1 sh -c '. ./op-server.sh; set +e
+    getent() { case "$2" in git.internal.example) printf "10.0.0.5 STREAM git\n10.0.0.5 DGRAM\n10.0.0.6 STREAM\n" ;; *) return 2 ;; esac; }
+    host_addresses() { printf "192.168.1.20\n203.0.113.7\n"; }
+    pod() { printf "[{ \"subnets\": [ {\n  \"subnet\": \"10.89.0.0/24\",\n  \"gateway\": \"10.89.0.1\" } ] }]\n"; }
+    '"$2"
+}
+ok "allow: lookup" "$(allow_run 'git.internal.example:443 10.1.2.3:22 missing.internal.example:443' resolve_allow 2>/dev/null | tr '\n' ' ')" \
+  "git.internal.example 10.0.0.5 443 10.1.2.3 10.1.2.3 22 "
+ok "allow: warning for a missing name" "$(allow_run 'missing.internal.example:443' resolve_allow 2>&1)" \
+  "WARNING: cannot resolve missing.internal.example, missing.internal.example:443 stays blocked until the next start."
+ok "allow: one --add-host per name, none for an address" \
+  "$(allow_run '' 'allowed_hosts "git.internal.example 10.0.0.5 443
+git.internal.example 10.0.0.5 22
+10.1.2.3 10.1.2.3 22"')" "--add-host git.internal.example:10.0.0.5 "
+ok "allow: rules get address and port" "$(allow_run '' 'allowed_rules "git.internal.example 10.0.0.5 443"')" "10.0.0.5 443"
+for addr in 127.0.0.1 0.0.0.0 169.254.1.2 224.0.0.1 255.255.255.255 192.168.1.20 203.0.113.7 10.89.0.1 10.89.0.200; do
+  allow_run '' "check_allowed 'x.internal.example $addr 443'" >/dev/null 2>&1
+  ok "allow: $addr refused" $? 1
+done
+for addr in 10.0.0.5 10.89.1.1 172.16.0.1 192.168.1.21 100.64.0.1 1.1.1.1; do
+  allow_run '' "check_allowed 'x.internal.example $addr 443'" >/dev/null 2>&1
+  ok "allow: $addr accepted" $? 0
+done
+ok "allow: refusal names the target" "$(allow_run '' "check_allowed 'x.internal.example 127.0.0.1 443'" 2>&1)" \
+  "PODS_ALLOW: x.internal.example:443 is 127.0.0.1, the host, a local address or the container network, which stays closed."
+# doctor compares a fresh lookup with the firewall of the running server, status shows what it has.
+mkdir -p "$tmp/store/server"
+printf 'git.internal.example 10.0.0.9 443\n' >"$tmp/store/server/allow"
+ok "allow: doctor sees a changed address" \
+  "$(allow_run 'git.internal.example:443 missing.internal.example:443 10.1.2.3:22' 'instance_running() { :; }; allow_doctor' | tr '\n' '|')" \
+  "WARNING: PODS_ALLOW: git.internal.example:443 is now 10.0.0.5, the firewall has 10.0.0.9. Restart: sh restart|WARNING: PODS_ALLOW: missing.internal.example does not resolve on this host, missing.internal.example:443 stays blocked.|WARNING: PODS_ALLOW: 10.1.2.3:22 is now 10.1.2.3, the firewall has no address for it. Restart: sh restart|"
+ok "allow: doctor of a stopped server only resolves" \
+  "$(allow_run 'git.internal.example:443' 'instance_running() { return 1; }; allow_doctor')" "OK    PODS_ALLOW: git.internal.example:443 at 10.0.0.5"
+ok "allow: status" "$(allow_run 'git.internal.example:443 missing.internal.example:443' status_allowed | tr '\n' '|')" \
+  "|Internal targets|  Allowed   git.internal.example:443 at 10.0.0.9|  Blocked   missing.internal.example:443, not resolved at start: sh restart|"
+rm -rf "$tmp/store/server"
+for v in 10.0.0.5 255.255.255.255; do allow_run '' "is_ipv4 $v"; ok "ipv4: $v" $? 0; done
+for v in 10.0.0 10.0.0.256 a.b.c.d 1.2.3.4.5; do allow_run '' "is_ipv4 $v"; ok "ipv4: $v is not" $? 1; done
 
 # Host UID of dev, namespace ID 30101: from the running user namespace, else /etc/subuid in file order.
 me=$(id -un)

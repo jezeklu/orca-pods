@@ -65,6 +65,26 @@ TOOLS="${PODS_TOOLS:-}"
 case "$TOOLS" in
   *[!a-z0-9\ -]*) echo "PODS_TOOLS is a space-separated list of tool names." >&2; exit 1 ;;
 esac
+# Internal targets the firewall lets through, name:port or address:port, see resolve_allow.
+ALLOW="${PODS_ALLOW:-}"
+allow_usage() { # entry
+  echo "PODS_ALLOW is a space-separated list of name:port or address:port such as \"git.internal.example:443\", not '$1'." >&2
+  exit 1
+}
+# The whole value first, so the loop below never meets a glob character.
+case "$ALLOW" in
+  *[!a-z0-9.:\ -]*) allow_usage "$ALLOW" ;;
+esac
+for target in $ALLOW; do
+  name=${target%:*} port=${target##*:}
+  case "$target" in
+    *:*:*|[.-]*|*[.-]:*|*..*|:*) allow_usage "$target" ;;
+  esac
+  case "$port" in
+    ""|*[!0-9]*|0*|??????*) allow_usage "$target" ;;
+  esac
+  { [ "$name" != "$target" ] && [ "$port" -le 65535 ]; } || allow_usage "$target"
+done
 MEMORY="${PODS_MEMORY:-10g}"
 CONTAINERS="${PODS_CONTAINERS:-}"
 case "$CONTAINERS" in
@@ -326,6 +346,7 @@ server_doctor() {
   # shellcheck disable=SC2086 # list of tools
   doctor $SERVER_TOOLS || bad=1
   secrets_doctor
+  allow_doctor
   [ "$CONTAINERS" = 1 ] || return "$bad"
   if nested_ids_files; then
     require_user
@@ -375,6 +396,7 @@ instance_doctor() {
     fi
     proc_warning
   fi
+  allow_doctor
   if instance_running; then git_identity_check; fi
   echo "OK    instance $INSTANCE checked"
   return "$bad"
@@ -539,9 +561,75 @@ teardown() {
   return "$bad"
 }
 
-start_network() {
+is_ipv4() { # text
+  printf '%s\n' "$1" | awk -F. 'NF != 4 { exit 1 } { for (i = 1; i <= 4; i++) if ($i !~ /^[0-9]+$/ || $i > 255) exit 1 }'
+}
+
+# Each target of PODS_ALLOW as "name address port", resolved on the host. Only the first address
+# counts: --add-host gives the container that one, so the firewall opens exactly what it connects to.
+# A name only the VPN knows may be missing, at boot for example. It stays blocked, which opens
+# nothing, and status and doctor tell to restart.
+resolve_allow() {
+  for target in $ALLOW; do
+    name=${target%:*} port=${target##*:}
+    if is_ipv4 "$name"; then
+      addr=$name
+    else
+      addr=$(getent ahostsv4 "$name" 2>/dev/null | awk 'NR == 1 { print $1 }')
+    fi
+    if [ -z "$addr" ]; then
+      echo "WARNING: cannot resolve $name, $target stays blocked until the next start." >&2
+      continue
+    fi
+    echo "$name $addr $port"
+  done
+}
+
+# Exit status 0 when the address lies in one of the CIDR ranges.
+in_ranges() { # address range...
+  ip=$1; shift
+  printf '%s\n' "$@" | awk -v a="$ip" '
+    function num(ip,  p) { split(ip, p, "."); return ((p[1] * 256 + p[2]) * 256 + p[3]) * 256 + p[4] }
+    NF { split($0, c, "/"); size = 2 ^ (32 - (c[2] == "" ? 32 : c[2]))
+         if (int(num(a) / size) == int(num(c[1]) / size)) { found = 1; exit } }
+    END { exit !found }'
+}
+
+# The firewall must still keep the host and the container network closed. 169.254.0.0/16 holds the
+# address pasta maps to the host. The subnet of orca-pods-net exists only after net_up.
+LOCAL_RANGES="0.0.0.0/8 127.0.0.0/8 169.254.0.0/16 224.0.0.0/4 240.0.0.0/4"
+check_allowed() { # "name address port" lines
+  [ -n "$1" ] || return 0
+  subnets=$(pod network inspect orca-pods-net | sed -n 's/^ *"subnet": *"\([0-9./]*\)".*/\1/p')
+  [ -n "$subnets" ] || { echo "Cannot read the subnet of orca-pods-net." >&2; return 1; }
+  # shellcheck disable=SC2086,SC2046 # lists of ranges and addresses
+  printf '%s\n' "$1" | {
+    bad=0
+    while read -r name addr port; do
+      if in_ranges "$addr" $LOCAL_RANGES $(host_addresses) $subnets; then
+        echo "PODS_ALLOW: $name:$port is $addr, the host, a local address or the container network, which stays closed." >&2
+        bad=1
+      fi
+    done
+    exit "$bad"
+  }
+}
+
+# Firewall rules take "address port", the container gets one --add-host per name.
+allowed_rules() { # "name address port" lines
+  printf '%s\n' "$1" | awk 'NF == 3 { print $2, $3 }'
+}
+
+allowed_hosts() { # "name address port" lines
+  printf '%s\n' "$1" | awk 'NF == 3 && $1 != $2 && !seen[$1]++ { printf "--add-host %s:%s ", $1, $2 }'
+}
+
+# The targets go into the store for status and doctor, which compare them with a fresh lookup.
+start_network() { # "name address port" lines
   net_up
-  firewall_rules | load_fw
+  check_allowed "$1" || return 1
+  firewall_rules "$(allowed_rules "$1")" | load_fw || return 1
+  printf '%s\n' "$1" | grep . >"$STORE/allow" || : >"$STORE/allow"
 }
 
 require_nested_ids() {
@@ -577,8 +665,9 @@ start_server() {
   grant_secrets
   prepare_dirs "$HOME_DIR" "$STATE_DIR"
   [ "$CONTAINERS" != 1 ] || check_home || { teardown; exit 1; }
+  allowed=$(resolve_allow)
   # A failed firewall ends here, before the workload exists.
-  if ! start_network; then
+  if ! start_network "$allowed"; then
     echo "The firewall did not load, the server will not start." >&2
     teardown
     exit 1
@@ -586,7 +675,8 @@ start_server() {
   # Orca tells a stale lock from one held by another machine by the machine id. The image brings its own,
   # so without a fixed one the first start of a new image finds a lock it does not dare to clear.
   [ -s "$STORE/machine-id" ] || { od -An -N16 -tx1 /dev/urandom | tr -d ' \n'; echo; } >"$STORE/machine-id"
-  run_container --mount "type=bind,src=$HOME_DIR,dst=/home/dev" \
+  # shellcheck disable=SC2046 # one word per option, names and addresses hold no space
+  run_container $(allowed_hosts "$allowed") --mount "type=bind,src=$HOME_DIR,dst=/home/dev" \
     --mount "type=bind,src=$STATE_DIR,dst=/state$state_opts" \
     -v "$STORE/machine-id:/etc/machine-id:ro" -v "$STORE/machine-id:/var/lib/dbus/machine-id:ro" \
     -v "$SECRETS:/secrets:ro,noexec,nosuid,nodev"
@@ -650,6 +740,45 @@ status_files() {
   fi
 }
 
+# The address the firewall got at start for a target, empty when it stayed blocked.
+allowed_at_start() { # target
+  awk -v n="${1%:*}" -v p="${1##*:}" '$1 == n && $3 == p { print $2; exit }' "$STORE/allow" 2>/dev/null || true
+}
+
+# The targets of PODS_ALLOW as the running firewall has them.
+status_allowed() {
+  [ -n "$ALLOW" ] || return 0
+  echo
+  echo "Internal targets"
+  for target in $ALLOW; do
+    at_start=$(allowed_at_start "$target")
+    if [ -n "$at_start" ]; then
+      status_row Allowed "$target at $at_start"
+    else
+      status_row Blocked "$target, not resolved at start: $prog restart"
+    fi
+  done
+}
+
+# A VPN that connects after the start or hands out other addresses leaves the firewall with old ones.
+allow_doctor() {
+  [ -n "$ALLOW" ] || return 0
+  fresh=$(resolve_allow 2>/dev/null)
+  running_now=""
+  ! instance_running || running_now=1
+  for target in $ALLOW; do
+    now=$(printf '%s\n' "$fresh" | awk -v n="${target%:*}" -v p="${target##*:}" '$1 == n && $3 == p { print $2; exit }')
+    if [ -z "$now" ]; then
+      echo "WARNING: PODS_ALLOW: ${target%:*} does not resolve on this host, $target stays blocked."
+    elif [ -n "$running_now" ] && [ "$now" != "$(allowed_at_start "$target")" ]; then
+      at_start=$(allowed_at_start "$target")
+      echo "WARNING: PODS_ALLOW: $target is now $now, the firewall has ${at_start:-no address for it}. Restart: $prog restart"
+    else
+      echo "OK    PODS_ALLOW: $target at $now"
+    fi
+  done
+}
+
 status_row() { # label text
   printf '  %-9s %s\n' "$1" "$2"
 }
@@ -708,6 +837,7 @@ show_status() {
   status_row Orca "$orca_line"
   status_row Image "$image_line"
   status_row Script "$script_line"
+  status_allowed
 
   echo
   echo "Devices"
@@ -1081,6 +1211,15 @@ check_at() { # position name expected(pass|block) URL
   if [ "$got" = "$3" ]; then report 0 "$2 ($got)"; else report 1 "$2 ($got)"; fi
 }
 
+# Whether a TCP connection opens, whatever protocol answers: curl ends with 6 (no name), 7 (refused)
+# or 28 (timeout, the firewall drops) when it cannot connect, any other result means the port answered.
+check_tcp_at() { # position name expected(pass|block) host port
+  rc=0
+  at "$1" "curl -sS -o /dev/null -m 6 'http://$4:$5/'" >/dev/null 2>&1 || rc=$?
+  case "$rc" in 6|7|28) got=block ;; *) got=pass ;; esac
+  if [ "$got" = "$3" ]; then report 0 "$2 ($got)"; else report 1 "$2 ($got)"; fi
+}
+
 inside_at() { # position name shell-code that must succeed
   if at "$1" "$3" >/dev/null 2>&1; then report 0 "$2"; else report 1 "$2"; fi
 }
@@ -1166,8 +1305,11 @@ run_tests() {
 
   net_up
   if echo 'table inet orca_pods { broken' | load_fw 2>/dev/null; then report 1 "broken firewall accepted"; else report 0 "broken firewall rejected, the server would not start"; fi
-  firewall_rules | load_fw
-  run_container --mount "type=bind,src=$work/home,dst=/home/dev" \
+  allowed=$(resolve_allow)
+  check_allowed "$allowed"
+  firewall_rules "$(allowed_rules "$allowed")" | load_fw
+  # shellcheck disable=SC2046 # one word per option, names and addresses hold no space
+  run_container $(allowed_hosts "$allowed") --mount "type=bind,src=$work/home,dst=/home/dev" \
     --mount "type=bind,src=$work/state,dst=/state$state_opts" \
     -v "$work/secrets:/secrets:ro,noexec,nosuid,nodev"
   pod exec -d --user dev orca-pods-server python3 -m http.server 6768 --directory /tmp >/dev/null
@@ -1203,6 +1345,9 @@ run_tests() {
   check "https github" pass https://github.com
   check "https pypi" pass https://pypi.org
   inside "ssh to github.com:22 blocked" '! timeout 6 bash -c "exec 3<>/dev/tcp/github.com/22"'
+  # The targets of PODS_ALLOW by name, which also checks --add-host.
+  targets_allowed=$(printf '%s\n' "$allowed" | awk 'NF == 3 { print $1 ":" $3 }')
+  for t in $targets_allowed; do check_tcp_at dev "allowed $t" pass "${t%:*}" "${t##*:}"; done
 
   inside "dev has UID 30100" 'test "$(id -u)" = 30100'
   inside "dev has no capabilities" 'grep -q "^CapEff:.*0000000000000000" /proc/self/status'
@@ -1235,8 +1380,13 @@ run_tests() {
       check_at "$p" "$p: host map 169.254.1.2" block "http://169.254.1.2:18767"
       check_at "$p" "$p: http example.com" pass http://example.com
       check_at "$p" "$p: https github" pass https://github.com
+      for t in $targets_allowed; do check_tcp_at "$p" "$p: allowed $t" pass "${t%:*}" "${t##*:}"; done
       inside_at "$p" "$p: no host socket or runtime directory" "test ! -e /run/podman && test ! -e /var/run/docker.sock && test ! -e /run/user/$(id -u)"
       inside_at "$p" "$p: core_pattern, modprobe, sysrq-trigger and kcore closed" "$PROC_CLOSED"
+    done
+    # A nested container on its own network gets the names of PODS_ALLOW from the /etc/hosts of the server.
+    for t in $targets_allowed; do
+      inside_at dev "nested network: $t resolves" "podman exec orca-pods-nested getent hosts '${t%:*}'"
     done
     for p in root nested; do
       # find fails on the directories it may not enter, the list is what counts.
@@ -1348,7 +1498,7 @@ Maintenance
 
 Settings  $CONFIG
           PODS_SECRETS_DIR, PODS_PORT, PODS_INSTANCE, PODS_RUNTIMES, PODS_TOOLS,
-          PODS_CONTAINERS, ...
+          PODS_CONTAINERS, PODS_ALLOW, ...
 Data      $STORE
 More      https://github.com/jezeklu/orca-pods#readme
 
