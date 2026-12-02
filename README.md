@@ -354,12 +354,13 @@ Save the value without the shell history:
 
 ```bash
 . ~/.config/orca-pods/server.env
-install -d -m 700 "$PODS_SECRETS_DIR" "$PODS_SECRETS_DIR/github"
-install -m 600 /dev/null "$PODS_SECRETS_DIR/github/<owner>.token"
+mkdir -p "$PODS_SECRETS_DIR/github"
 nano "$PODS_SECRETS_DIR/github/<owner>.token"
 ```
 
 A renewed token goes into the same file, no restart needed.
+
+**Access to the secrets folder.** `install` creates the folder with mode `700`, so only you can enter it on the host. Each start grants the container user read access with ACLs, and the default ACL passes it on to files and folders you add later, so a new file works without a restart. Do not run `chmod` in the folder and do not create files there with mode `600`, such as `install -m 600` or `cp` of such a file: either takes the read access of the server away. `op-server restart` grants it again, and `doctor` names every file a running server cannot read. `ls -l` shows the ACL mask where the group would be, so `640` or `750` there is expected, the group itself has no access.
 
 **Other git hosts.** A GitLab or another git server gets one token per host in `$PODS_SECRETS_DIR/git/<host>.token`, the host in lowercase as in the URL, with `:<port>` when the URL has one, for example `git/git.internal.example.token`. Git sends it with the user name `oauth2`, which GitLab expects for access tokens. Another name goes into `git/<host>.user`. SSH remotes of each such host are rewritten to HTTPS too, submodules included, through `GIT_CONFIG_COUNT` and `GIT_CONFIG_KEY_n` in the environment of every shell, so leave these variables to the server. Hosts with a port keep their remote URL. A new host takes effect in the next shell, `github.com` in `git/` is ignored. `glab`, the GitLab CLI, gets the token of the host of `origin`, or of `GITLAB_HOST` when set. For a GitLab project access token, the scopes `read_repository` and `write_repository` cover git, `read_api` adds `glab` read access. Leave out `api`, which reaches CI/CD variables and settings.
 

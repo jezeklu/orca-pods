@@ -229,6 +229,12 @@ echo "OK    fixed machine id, a new image does not leave a foreign Orca lock"
 echo "OK    shell as dev in the server"
 [ "$(pod container inspect --format '{{.State.Running}}' orca-pods-server)" = true ] || { echo "FAIL  restart"; exit 1; }
 echo "OK    restart"
+# A chmod in the secrets folder takes the access of the server away, doctor names it, restart grants it again.
+chmod 600 "$sec/env/EXAMPLE_TOKEN"
+./op-server.sh doctor 2>&1 | grep -q "cannot read $sec/env/EXAMPLE_TOKEN," || { echo "FAIL  doctor missed an unreadable secret"; exit 1; }
+./op-server.sh restart >/dev/null
+if ./op-server.sh doctor 2>&1 | grep -q "cannot read"; then echo "FAIL  restart did not grant the access again"; exit 1; fi
+echo "OK    doctor names an unreadable secret, restart grants access again"
 ./op-server.sh stop
 ip -br link | grep -q "^br-orca-pods" && { echo "FAIL  br-orca-pods left behind"; exit 1; }
 echo "RESULT e2e: all OK"

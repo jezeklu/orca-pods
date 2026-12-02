@@ -368,6 +368,7 @@ server_doctor() {
   # shellcheck disable=SC2086 # list of tools
   doctor $SERVER_TOOLS || bad=1
   secrets_doctor
+  secrets_access_doctor
   allow_doctor
   [ "$CONTAINERS" = 1 ] || return "$bad"
   if nested_ids_files; then
@@ -418,6 +419,7 @@ instance_doctor() {
     fi
     proc_warning
   fi
+  secrets_access_doctor
   allow_doctor
   if instance_running; then git_identity_check; fi
   echo "OK    instance $INSTANCE checked"
@@ -791,6 +793,22 @@ status_network() {
     else
       status_row Blocked "$target, not resolved at start: $prog restart"
     fi
+  done
+}
+
+# The start grants dev read access with ACLs, and the default ACL covers files added later. A file
+# made with mode 600 (install -m 600, cp of such a file) or a chmod after the start lowers the ACL
+# mask, so dev cannot read it until the next start grants access again. Only a running server counts.
+secrets_access_doctor() {
+  [ -n "$SECRETS" ] && [ -d "$SECRETS" ] || return 0
+  instance_running || return 0
+  uid=$(dev_host_uid 2>/dev/null) || return 0
+  find "$SECRETS" \( -type f -o -type d \) -print | while IFS= read -r path; do
+    rights=$(getfacl -p "$path" 2>/dev/null | awk -v u="user:$uid:" 'index($1, u) == 1 {
+      n = split($0, f, "#effective:"); print (n > 1 ? f[2] : substr($1, length(u) + 1)); exit }')
+    if [ -d "$path" ]; then want='^r.x'; else want='^r'; fi
+    printf '%s\n' "$rights" | grep -q "$want" \
+      || echo "WARNING: the server cannot read $path, a chmod or mode 600 removed its access. Grant it again: $prog restart"
   done
 }
 
