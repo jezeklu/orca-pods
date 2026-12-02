@@ -96,6 +96,7 @@ This is the whole interface between the host and each container. Nothing else fr
 | `/etc/machine-id`, `/var/lib/dbus/machine-id` | `~/.local/share/orca-pods/<instance>/machine-id`, a random id the script creates | Read-only |
 | `/dev/net/tun` | The TUN device, for Tailscale | Device |
 | Port 6768 | Published only on `127.0.0.1:6769` of the host | Network |
+| Ports of `PODS_PUBLISH` | Each published on the same port of `127.0.0.1` of the host | Network |
 | Internal targets | Only with `PODS_ALLOW`: the listed `name:port` pairs, each name looked up on the host at start and added to `/etc/hosts` | Network, a deliberate hole into the LAN or the VPN |
 
 **Client**
@@ -235,6 +236,7 @@ Without the file, `install` creates it with `PODS_SECRETS_DIR` only. Later chang
 | `PODS_TOOLS` | empty | Optional tools installed into the container home at start, space-separated. Off by default. Supported: `agy` (Antigravity CLI) and `openspec` (OpenSpec CLI), see [Coding agents](#coding-agents). |
 | `PODS_RUNTIMES` | empty | Runtimes next to the image Node, installed by mise at start, for example `node@24 python@3.13`. See [Node and other runtimes](#node-and-other-runtimes). |
 | `PODS_PORT` | `6769` | Port on `127.0.0.1` for a local Orca. |
+| `PODS_PUBLISH` | empty | More ports of the container on the same port of `127.0.0.1`, space-separated, for example `3000 5173`. See [Projects](#projects). |
 | `PODS_MEMORY` | `10g` | Memory limit of the container. |
 | `PODS_ALLOW` | empty | Internal services the container may reach in the LAN or the VPN, space-separated `name:port` or `address:port`, for example `git.internal.example:443`. Each entry opens the firewall for exactly that pair. See [Internal services](#internal-services). |
 | `PODS_CONTAINERS` | empty | `1` runs rootless Podman and a Docker API inside the server. Needs more subordinate IDs on the host, see [Containers inside the server](#containers-inside-the-server). |
@@ -294,6 +296,8 @@ orca project setup-clone --project github:<owner>/<repo> \
 ```
 
 `orca host list` shows every target Orca can clone to, including the server. Use HTTPS URLs, SSH remotes are rewritten to HTTPS in the container anyway. Install dependencies from a terminal of that project in Orca, which runs in the container.
+
+**Dev servers in the browser of the host.** `PODS_PUBLISH="3000 5173"` publishes these ports of the container on the same ports of `127.0.0.1` of the host, never on another address. The server in the container must listen on `0.0.0.0`, not on `127.0.0.1`, for example `next dev -H 0.0.0.0` or `vite --host 0.0.0.0`. Any process of any user on the host can open these ports, as with every port on `127.0.0.1`.
 
 ### Coding agents
 
@@ -492,7 +496,7 @@ The private key stays on the maintainer's machine. CI builds a release but canno
 
 - The container cannot reach the host or the LAN, only outbound TCP 443 and UDP, with `PODS_CONTAINERS=1` also TCP 80. It does not start without the firewall. `PODS_ALLOW` opens the listed internal targets and nothing else, see [Internal services](#internal-services).
 - Nested containers are no boundary against an agent: `dev` can start them privileged. The boundary is the server container, see [Containers inside the server](#containers-inside-the-server).
-- The port for a local Orca listens only on `127.0.0.1` and requires a pairing code.
+- The port for a local Orca listens only on `127.0.0.1` and requires a pairing code. The ports of `PODS_PUBLISH` also listen only there, but ask for nothing: what runs behind them decides.
 - Projects in the container see each other. An agent can change anything in `/home/dev`, including Orca, but nothing outside the container.
 - An agent can read the secrets in `/secrets` and send them out over HTTPS. Put there only what agents need.
 - Instances are kept apart by what is mounted, not by file permissions: the container user maps to the same host UID in every instance, so the read ACL on a secrets folder holds for all of them. Only its own folder is mounted into an instance.

@@ -65,6 +65,21 @@ TOOLS="${PODS_TOOLS:-}"
 case "$TOOLS" in
   *[!a-z0-9\ -]*) echo "PODS_TOOLS is a space-separated list of tool names." >&2; exit 1 ;;
 esac
+# More ports of the container on 127.0.0.1 of the host, for a dev server in the browser of the host.
+# 6768 is Orca inside, which PODS_PORT publishes already.
+PUBLISH="${PODS_PUBLISH:-}"
+case "$PUBLISH" in
+  *[!0-9\ ]*) echo "PODS_PUBLISH is a space-separated list of ports such as \"3000 5173\"." >&2; exit 1 ;;
+esac
+for port in $PUBLISH; do
+  case "$port" in
+    0*|??????*) echo "PODS_PUBLISH: $port is no port." >&2; exit 1 ;;
+  esac
+  [ "$port" -le 65535 ] || { echo "PODS_PUBLISH: $port is no port." >&2; exit 1; }
+  { [ "$port" != "$PORT" ] && [ "$port" != 6768 ]; } \
+    || { echo "PODS_PUBLISH: $port is taken by Orca, PODS_PORT publishes it already." >&2; exit 1; }
+  [ "$(printf '%s\n' $PUBLISH | grep -cx "$port")" = 1 ] || { echo "PODS_PUBLISH lists $port twice." >&2; exit 1; }
+done
 # Internal targets the firewall lets through, name:port or address:port, see resolve_allow.
 ALLOW="${PODS_ALLOW:-}"
 allow_usage() { # entry
@@ -166,6 +181,13 @@ instance_store() { # name config
 instance_port() { # config
   # shellcheck disable=SC1090
   ( unset PODS_PORT; [ ! -f "$1" ] || . "$1" >/dev/null 2>&1; echo "${PODS_PORT:-6769}" ) 2>/dev/null || true
+}
+
+# PODS_PORT and the ports of PODS_PUBLISH, one per line: every host port the instance takes.
+instance_ports() { # config
+  # shellcheck disable=SC1090,SC2086
+  ( unset PODS_PORT PODS_PUBLISH; [ ! -f "$1" ] || . "$1" >/dev/null 2>&1
+    printf '%s\n' "${PODS_PORT:-6769}" ${PODS_PUBLISH:-} ) 2>/dev/null || true
 }
 
 # Runs a function of this script for another instance, in a fresh shell that loads its settings
@@ -415,11 +437,11 @@ instances_doctor() {
     exit "$failed"
   } || return 1
   clashes=$(installed_instances | while read -r name config; do
-    printf '%s %s\n' "$(instance_port "$config")" "$name"
+    instance_ports "$config" | sed "s/\$/ $name/"
   done | awk '{ n[$1]++; names[$1] = names[$1] " " $2 } END { for (p in n) if (n[p] > 1) print p ":" names[p] }')
   [ -n "$clashes" ] || return 0
   printf '%s\n' "$clashes" | while IFS=: read -r port names; do
-    echo "FAIL  instances$names use the same port $port, only one of them can start. Change PODS_PORT."
+    echo "FAIL  instances$names use the same port $port, only one of them can start. Change PODS_PORT or PODS_PUBLISH."
   done
   return 1
 }
@@ -455,13 +477,15 @@ prepare_dirs() { # home state
 # newuidmap through file capabilities, so no NNP, a procfs the nested runtime can mount, and a
 # profile that allows sethostname, setdomainname and chroot. The limits bound nested containers too.
 run_container() { # options for mounts
-  ids=65536 caps=NET_ADMIN pids=4096 env=""
+  ids=65536 caps=NET_ADMIN pids=4096 env="" publish=""
   security="--security-opt no-new-privileges --security-opt label=disable"
   if [ "$CONTAINERS" = 1 ]; then
     ids=165536 caps=NET_ADMIN,SETUID,SETGID pids=16384
     security="--security-opt label=disable --security-opt unmask=/proc/* --security-opt seccomp=$STORE/seccomp-nested.json"
     env="--env PODS_NESTED=1 --env XDG_RUNTIME_DIR=/run/user/30100 --env DOCKER_HOST=unix:///run/user/30100/podman/podman.sock"
   fi
+  # Loopback only, like the port of Orca. A service must listen on 0.0.0.0 in the container.
+  for p in $PUBLISH; do publish="$publish -p 127.0.0.1:$p:$p"; done
   # unmask=/proc/* is for Podman, not for the shell.
   set -f
   # shellcheck disable=SC2086 # option lists without whitespace in their values
@@ -472,7 +496,7 @@ run_container() { # options for mounts
     $security \
     --read-only --tmpfs /tmp:rw,exec,size=2g,mode=1777 --tmpfs /run $env \
     --memory "$MEMORY" --pids-limit "$pids" \
-    -p "127.0.0.1:$PORT:6768" "$@" "$SERVER_IMAGE" >/dev/null
+    -p "127.0.0.1:$PORT:6768" $publish "$@" "$SERVER_IMAGE" >/dev/null
   rc=$?
   set +f
   return "$rc"
@@ -745,11 +769,12 @@ allowed_at_start() { # target
   awk -v n="${1%:*}" -v p="${1##*:}" '$1 == n && $3 == p { print $2; exit }' "$STORE/allow" 2>/dev/null || true
 }
 
-# The targets of PODS_ALLOW as the running firewall has them.
-status_allowed() {
-  [ -n "$ALLOW" ] || return 0
+# The extra ports and the targets of PODS_ALLOW as the running firewall has them.
+status_network() {
+  [ -n "$ALLOW$PUBLISH" ] || return 0
   echo
-  echo "Internal targets"
+  echo "Network"
+  [ -z "$PUBLISH" ] || status_row Published "$(printf '127.0.0.1:%s\n' $PUBLISH | paste -sd, - | sed 's/,/, /g')"
   for target in $ALLOW; do
     at_start=$(allowed_at_start "$target")
     if [ -n "$at_start" ]; then
@@ -837,7 +862,7 @@ show_status() {
   status_row Orca "$orca_line"
   status_row Image "$image_line"
   status_row Script "$script_line"
-  status_allowed
+  status_network
 
   echo
   echo "Devices"
@@ -1423,6 +1448,14 @@ run_tests() {
 
   if curl -sS -m 6 -o /dev/null "http://127.0.0.1:$PORT/" 2>/dev/null; then report 0 "127.0.0.1:$PORT from the host"; else report 1 "127.0.0.1:$PORT from the host"; fi
   if curl -sS -m 3 -o /dev/null "http://$hostip:$PORT/" 2>/dev/null; then report 1 "LAN IP port $PORT open"; else report 0 "LAN IP port $PORT closed"; fi
+  for p in $PUBLISH; do
+    pod exec -d --user dev orca-pods-server python3 -m http.server "$p" --bind 0.0.0.0 --directory /tmp >/dev/null
+  done
+  [ -z "$PUBLISH" ] || sleep 2
+  for p in $PUBLISH; do
+    if curl -sS -m 6 -o /dev/null "http://127.0.0.1:$p/" 2>/dev/null; then report 0 "published 127.0.0.1:$p from the host"; else report 1 "published 127.0.0.1:$p from the host"; fi
+    if curl -sS -m 3 -o /dev/null "http://$hostip:$p/" 2>/dev/null; then report 1 "LAN IP port $p open"; else report 0 "LAN IP port $p closed"; fi
+  done
 
   echo "--- positive check: firewall off for a moment, test container without data only"
   pod unshare --rootless-netns nft delete table inet orca_pods
@@ -1498,7 +1531,7 @@ Maintenance
 
 Settings  $CONFIG
           PODS_SECRETS_DIR, PODS_PORT, PODS_INSTANCE, PODS_RUNTIMES, PODS_TOOLS,
-          PODS_CONTAINERS, PODS_ALLOW, ...
+          PODS_CONTAINERS, PODS_ALLOW, PODS_PUBLISH, ...
 Data      $STORE
 More      https://github.com/jezeklu/orca-pods#readme
 
@@ -1512,9 +1545,9 @@ free_port() {
   used=$({
     for file in "$CONFIG_DIR"/*.env; do
       [ -f "$file" ] && [ "${file##*/}" != client.env ] || continue
-      instance_port "$file"
+      instance_ports "$file"
     done
-    installed_instances | while read -r name config; do instance_port "$config"; done
+    installed_instances | while read -r name config; do instance_ports "$config"; done
     ss -Hltn | awk '{ n = split($4, a, ":"); print a[n] }'
   } | sort -un)
   port=6769

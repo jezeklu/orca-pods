@@ -100,6 +100,15 @@ done
 ( PODS_SOURCED=1 PODS_ALLOW='git.internal.example:443 10.0.0.5:8443  db-1.internal.example:65535' sh -c '. ./op-server.sh' ) >/dev/null 2>&1
 ok "PODS_ALLOW list accepted" $? 0
 
+for publish in '3000,5173' 'x' '0' '03000' '65536' '1234567' '6768' '6769' '3000 3000'; do
+  ( PODS_SOURCED=1 PODS_PUBLISH=$publish sh -c '. ./op-server.sh' ) >/dev/null 2>&1
+  ok "PODS_PUBLISH '$publish' rejected" $? 1
+done
+( PODS_SOURCED=1 PODS_PUBLISH='3000  5173 65535' sh -c '. ./op-server.sh' ) >/dev/null 2>&1
+ok "PODS_PUBLISH list accepted" $? 0
+( PODS_SOURCED=1 PODS_PORT=6770 PODS_PUBLISH='6769' sh -c '. ./op-server.sh' ) >/dev/null 2>&1
+ok "PODS_PUBLISH 6769 accepted with another PODS_PORT" $? 0
+
 for audio in 2 yes ' '; do
   ( PODS_SOURCED=1 PODS_AUDIO=$audio sh -c '. ./op-client.sh' ) >/dev/null 2>&1
   ok "PODS_AUDIO '$audio' rejected" $? 1
@@ -179,8 +188,8 @@ ok "allow: doctor sees a changed address" \
   "WARNING: PODS_ALLOW: git.internal.example:443 is now 10.0.0.5, the firewall has 10.0.0.9. Restart: sh restart|WARNING: PODS_ALLOW: missing.internal.example does not resolve on this host, missing.internal.example:443 stays blocked.|WARNING: PODS_ALLOW: 10.1.2.3:22 is now 10.1.2.3, the firewall has no address for it. Restart: sh restart|"
 ok "allow: doctor of a stopped server only resolves" \
   "$(allow_run 'git.internal.example:443' 'instance_running() { return 1; }; allow_doctor')" "OK    PODS_ALLOW: git.internal.example:443 at 10.0.0.5"
-ok "allow: status" "$(allow_run 'git.internal.example:443 missing.internal.example:443' status_allowed | tr '\n' '|')" \
-  "|Internal targets|  Allowed   git.internal.example:443 at 10.0.0.9|  Blocked   missing.internal.example:443, not resolved at start: sh restart|"
+ok "network: status" "$(PODS_PUBLISH='3000 5173' allow_run 'git.internal.example:443 missing.internal.example:443' status_network | tr '\n' '|')" \
+  "|Network|  Published 127.0.0.1:3000, 127.0.0.1:5173|  Allowed   git.internal.example:443 at 10.0.0.9|  Blocked   missing.internal.example:443, not resolved at start: sh restart|"
 rm -rf "$tmp/store/server"
 for v in 10.0.0.5 255.255.255.255; do allow_run '' "is_ipv4 $v"; ok "ipv4: $v" $? 0; done
 for v in 10.0.0 10.0.0.256 a.b.c.d 1.2.3.4.5; do allow_run '' "is_ipv4 $v"; ok "ipv4: $v is not" $? 1; done
@@ -313,6 +322,9 @@ for f in "$f0" "$f1"; do
   case "$f" in *" --uidmap 0:1:"*" --gidmap 0:1:"*" --memory 10g --pids-limit "*) r=ok ;; *) r=bad ;; esac
   ok "flags: map from 0:1: and limits in both modes" "$r" ok
 done
+fp=$(PODS_PUBLISH='3000 5173' flags 0)
+case "$fp" in *" -p 127.0.0.1:6769:6768 -p 127.0.0.1:3000:3000 -p 127.0.0.1:5173:5173 --extra orca-pods "*) r=ok ;; *) r=bad ;; esac
+ok "flags: PODS_PUBLISH on loopback only" "$r" ok
 ok "flags: default mode passes no seccomp option" "$(printf '%s' "$f0" | grep -c seccomp)" 0
 
 # Nested start: the order of the checks, the profile in the store, the helper for the Docker API.
@@ -773,6 +785,13 @@ cunit dup "$cx/config/orca-pods/work.env"
 out=$(cr instances_doctor); rc=$?
 case "$rc:$out" in "1:FAIL  instances"*" use the same port 6773"*) r=ok ;; *) r=bad ;; esac; ok "doctor: a port twice fails" "$r" ok
 rm -f "$cx/config/systemd/user/orca-pods-dup.service"
+printf 'PODS_PUBLISH=6772\n' >>"$cx/config/orca-pods/work.env"
+out=$(cr instances_doctor); rc=$?
+case "$rc:$out" in "1:FAIL  instances far work use the same port 6772"*"PODS_PUBLISH."*) r=ok ;; *) r=bad ;; esac
+ok "doctor: a published port of one instance is the port of another" "$r" ok
+printf 'PODS_PUBLISH="6772 6775"\n' >>"$cx/config/orca-pods/work.env"
+ok "port: published ports are taken" "$(cr free_port)" 6776
+sed -i '/^PODS_PUBLISH=/d' "$cx/config/orca-pods/work.env"
 out=$(cr 'doctor() { echo host; }; secrets_doctor() { :; }; for_instance() { echo "each $1 $3"; }; server_doctor() { echo single; }
   doctor_cmd')
 ok "doctor: several instances, the host once and each instance" "$out" "host
