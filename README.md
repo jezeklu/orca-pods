@@ -208,13 +208,13 @@ A local Orca on the same host pairs with the `127.0.0.1` code. Orca warns that t
 `op-server status` lists the paired devices with their id, when they were last seen and how they connected: via the host port (the local Orca) or via Tailscale. Orca names every device `CLI <date>` and keeps no address or host name, so give each a name after pairing:
 
 ```sh
-op-server rename 1a2b laptop     # id or its first characters, from status
-op-server unpair 1a2b            # revoke it, its pairing code stops working
+op-server rename-device 1a2b laptop  # id or its first characters, from status
+op-server unpair 1a2b               # revoke it, its pairing code stops working
 ```
 
 Both restart Orca for a moment, open terminals in the container keep running.
 
-`op-server help` or `op-server` without arguments describes all commands, `op-client help` those of the client. `op-server uninstall` removes the service and keeps the data. When the distribution does not allow start at boot without `sudo`, `install` prints the `loginctl enable-linger` command.
+`op-server help` or `op-server` without arguments describes all commands, `op-client help` those of the client. `op-server uninstall` removes the service and the image of the instance. It keeps the settings, the data and the secrets folder for a new install, and prints the commands that delete them, leaving out a secrets folder another instance uses. When the distribution does not allow start at boot without `sudo`, `install` prints the `loginctl enable-linger` command.
 
 ### Configuration
 
@@ -229,7 +229,7 @@ Without the file, `install` creates it with `PODS_SECRETS_DIR` only. Later chang
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `PODS_SECRETS_DIR` | `~/.local/share/orca-pods/secrets` | The only host folder you choose for the container, mounted read-only at `/secrets`. It holds the [GitHub tokens](#git-and-github). It must be an absolute path on a local file system with ACL support, not your home directory or above it, not inside `.ssh`, without `:` or `,`. `install` creates it and grants the container user read access. |
+| `PODS_SECRETS_DIR` | `~/.local/share/orca-pods/secrets.d/<instance>` | The only host folder you choose for the container, mounted read-only at `/secrets`. It holds the [GitHub tokens](#git-and-github). It must be an absolute path on a local file system with ACL support, not your home directory or above it, not inside `.ssh`, without `:` or `,`, and must not overlap the data of an instance or the secrets of another instance. `install` creates it and grants the container user read access. |
 | `PODS_TOOLS` | empty | Optional tools installed into the container home at start, space-separated. Off by default. Supported: `agy` (Antigravity CLI) and `openspec` (OpenSpec CLI), see [Coding agents](#coding-agents). |
 | `PODS_RUNTIMES` | empty | Runtimes next to the image Node, installed by mise at start, for example `node@24 python@3.13`. See [Node and other runtimes](#node-and-other-runtimes). |
 | `PODS_PORT` | `6769` | Port on `127.0.0.1` for a local Orca. |
@@ -241,12 +241,22 @@ Without the file, `install` creates it with `PODS_SECRETS_DIR` only. Later chang
 
 Besides `PODS_SECRETS_DIR`, the container gets nothing from the host. `install` copies the git settings you pick, see [Git and GitHub](#git-and-github). Skills are not shared with the host, see [Skills](#skills) and [What the containers get from the host](#what-the-containers-get-from-the-host).
 
-**Several instances.** Each instance has its own store, network namespace, firewall and systemd unit. A second one needs its own settings file with `PODS_INSTANCE` and a different `PODS_PORT`, passed through `PODS_CONFIG`:
+**Several instances.** Each instance has its own store, image, network namespace, firewall, secrets folder and systemd unit, for example one for personal and one for work projects. `create` writes the settings `~/.config/orca-pods/<instance>.env` with the first free port from 6769 up and its own secrets folder, then installs it. `-i <instance>` before a command picks the instance:
 
 ```bash
-printf 'PODS_INSTANCE=work\nPODS_PORT=6770\nPODS_SECRETS_DIR="%s"\n' "$HOME/.local/share/orca-pods/secrets-work" >~/.config/orca-pods/work.env
-PODS_CONFIG=~/.config/orca-pods/work.env op-server install
+op-server create work       # settings, secrets folder, then install
+op-server instances         # name, port, state, paired devices, data and secrets folder
+op-server -i work status
+op-server -i work pair
 ```
+
+`doctor` checks every installed instance and fails when two of them use one port or an instance lost its settings.
+
+`op-server rename-instance server work` renames an instance: it uninstalls it, moves its data and settings, and the secrets folder when it is the default one, then installs it again. Projects, Orca, pairings and the Tailscale login stay, the image is pulled again because Podman keeps absolute paths in its image store. Tailscale keeps the old name until `op-server -i work login`. Without `-i` the old name then fails, use the new one.
+
+Without `-i` the instance is `server` with `server.env`, as long as it is installed or no instance is. Otherwise a command fails and names the installed instances, settings or data that `uninstall` left behind are no target. `status` without `-i` shows every installed instance. `PODS_CONFIG` still picks a settings file anywhere, together with `-i` it must name the same file. The names `client` and `secrets` are taken.
+
+Each instance gets its own secrets folder, `~/.local/share/orca-pods/secrets.d/<instance>`, so it sees only its own tokens. Two instances may share one folder on purpose, `doctor` then warns. A folder inside the secrets of another instance or around them is refused, the container would see everything below its folder.
 
 ### What `install` touches
 
@@ -408,6 +418,15 @@ op-server restart       # only after a new image: a short outage, the start inst
 op-server orca-update   # only when a newer Orca is available, terminals keep running
 ```
 
+With several instances, these three commands without `-i` run for every installed instance after a question, `--yes` right after the command skips it. `restart` and `orca-update` skip an instance that is not running, `update` pulls its image for the next start. A failed instance does not stop the others, the summary names it and the exit code is not zero. With `-i` they act on that instance only. With a single instance nothing asks.
+
+```sh
+op-server update --yes      # every instance, for example from a timer
+op-server -i work restart   # one instance
+```
+
+Each instance keeps its own copy of the image. A start removes the images it no longer uses, `uninstall` removes its image.
+
 `update` changes nothing that would interrupt work. It ends with the running and the latest Orca version and the steps left, in this order. `status` shows the Orca versions too. The image and Orca are separate: an image never brings an Orca version, Orca lives in the container home and changes only through `orca-update`.
 
 | What | When | How |
@@ -418,7 +437,9 @@ op-server orca-update   # only when a newer Orca is available, terminals keep ru
 | Orca rollback | After a bad version | `op-server orca-update <version>`, the previous version stays on disk |
 | Host script | When a release is published | `op-server self-update`, changes nothing without a valid signature |
 
-`op-server status` tells when the registry holds a newer image, such as the weekly rebuild with security updates, and when a newer release of the script exists. Both checks only read from the registry and from GitHub, and stay silent when offline.
+`op-server status` starts with whether the server runs, then a heading that says in one line whether anything is newer: Orca, the image, such as the weekly rebuild with security updates, or the script. Below it one line each with the command that updates it, then the paired devices and where the instance keeps its settings, data and secrets. The checks only read from GitHub and the registry. Offline, the heading names what it could not check instead of claiming everything is up to date.
+
+**Secrets from a script before v0.4.0.** Older scripts wrote `~/.local/share/orca-pods/secrets` into the settings of every instance they installed, so all instances share its tokens. Nothing moves by itself: `op-server doctor` warns and prints the commands that move the folder to `secrets.d/<instance>`. With several instances in it, give each its own folder with only the tokens it needs. See [DEPRECATED.md](DEPRECATED.md).
 
 **From a script before v0.4.0.** Older scripts mount `~/.gitconfig` read-only into the server. After `op-server self-update`, run `op-server install` once in a terminal to copy the git settings you want, see [Git and GitHub](#git-and-github). The mount ends at the next restart, until then `status` warns when git in the server has no name or email. New images keep the empty mount point for a while, so an older script still works with them, see [DEPRECATED.md](DEPRECATED.md).
 
@@ -456,6 +477,7 @@ The private key stays on the maintainer's machine. CI builds a release but canno
 - The port for a local Orca listens only on `127.0.0.1` and requires a pairing code.
 - Projects in the container see each other. An agent can change anything in `/home/dev`, including Orca, but nothing outside the container.
 - An agent can read the secrets in `/secrets` and send them out over HTTPS. Put there only what agents need.
+- Instances are kept apart by what is mounted, not by file permissions: the container user maps to the same host UID in every instance, so the read ACL on a secrets folder holds for all of them. Only its own folder is mounted into an instance.
 - An agent can read and change the git settings copied at install. Copy only what you would show it.
 - The disk is not encrypted, the server has to boot without a password.
 - Data in `~/.local/share/orca-pods` belongs to a mapped UID and ordinary backups cannot read it. Anything outside git and `PODS_SECRETS_DIR` is not backed up.

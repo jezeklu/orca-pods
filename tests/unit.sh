@@ -7,7 +7,9 @@ FAILS=0
 ok() { if [ "$2" = "$3" ]; then echo "OK    $1"; else echo "FAIL  $1: expected '$3', got '$2'"; FAILS=$((FAILS + 1)); fi; }
 
 ROLE=client; PODS_CONFIG=$tmp/none; PODS_STORE=$tmp/store
-export PODS_CONFIG PODS_STORE
+# No unit or settings of this machine may change a result.
+XDG_CONFIG_HOME=$tmp/xdg-config; XDG_DATA_HOME=$tmp/xdg-data
+export PODS_CONFIG PODS_STORE XDG_CONFIG_HOME XDG_DATA_HOME
 . lib/common.sh
 set +e
 
@@ -42,7 +44,7 @@ mkdir -p "$tmp/doctor-bin"
 for t in awk grep id dirname readlink sort head tail cat sed tr mkdir; do
   ln -sf "$(command -v "$t")" "$tmp/doctor-bin/$t"
 done
-for t in podman pasta nft setfacl getfacl ip curl ssh-keygen git systemctl loginctl gocryptfs; do
+for t in podman pasta nft setfacl getfacl ip curl ssh-keygen git systemctl loginctl ss gocryptfs; do
   ln -sf "$(command -v true)" "$tmp/doctor-bin/$t"
 done
 doctor_out() { # role, tool to leave out
@@ -50,7 +52,7 @@ doctor_out() { # role, tool to leave out
   DB=$tmp/doctor-bin PODS_SOURCED=1 sh -c ". ./op-$1.sh; PATH=\$DB; main doctor" 2>&1
   ln -sf "$(command -v true)" "$tmp/doctor-bin/$2"
 }
-for t in ip curl ssh-keygen git systemctl loginctl; do
+for t in ip curl ssh-keygen git systemctl loginctl ss; do
   case "$(doctor_out server "$t")" in *"FAIL  missing $t"*) r=ok ;; *) r=bad ;; esac; ok "server doctor: missing $t" "$r" ok
 done
 for t in ip curl ssh-keygen gocryptfs; do
@@ -522,6 +524,378 @@ ok "git: doctor warns about a running server without an email" "$r" ok
 out=$(PODS_STORE=$tmp/gd gitrun /dev/null "$tmp/srv3.gitconfig" 'podman() { :; }; server_doctor() { :; }; running() { :; }; doctor_cmd')
 ok "git: doctor is quiet when git can commit" "$out" ""
 ok "git: status checks git" "$(sed -n '/^show_status() {/,/^}/p' op-server.sh | grep -c '^  git_identity_check$')" 1
+# Secrets per instance: the default, overlaps with other instances, the doctor warnings.
+sx=$tmp/sx; sd=$sx/data/orca-pods
+unit_of() { # name, settings file with its PODS_SECRETS_DIR
+  mkdir -p "$sx/config/systemd/user" "$sx/config/orca-pods"
+  printf 'PODS_SECRETS_DIR="%s"\n' "$2" >"$sx/config/orca-pods/$1.env"
+  printf '[Service]\nEnvironment=PODS_CONFIG=%s\nEnvironment=PODS_INSTANCE=%s\n' "$sx/config/orca-pods/$1.env" "$1" \
+    >"$sx/config/systemd/user/orca-pods-$1.service"
+}
+srv() { # instance, code
+  XDG_CONFIG_HOME=$sx/config XDG_DATA_HOME=$sx/data PODS_STORE=$sd PODS_CONFIG=$sx/config/orca-pods/$1.env \
+    PODS_INSTANCE=$1 PODS_SOURCED=1 sh -c '. ./op-server.sh; set +e; '"$2"
+}
+ok "secrets: default per instance" "$(srv gh 'echo "$DEFAULT_SECRETS"')" "$sd/secrets.d/gh"
+for i in gh work; do
+  srv "$i" 'server_doctor() { :; }; write_unit() { :; }; systemctl() { :; }; pod() { :; }; git_setup() { :; }
+    loginctl() { :; }; install_next() { :; }; install_server' >/dev/null 2>&1
+  ok "secrets: install of $i writes its own folder" "$(cat "$sx/config/orca-pods/$i.env")" "PODS_SECRETS_DIR=\"$sd/secrets.d/$i\""
+  ok "secrets: folder of $i only for the owner" "$(stat -c %a "$sd/secrets.d/$i")" 700
+done
+rm -rf "$sx"
+mkdir -p "$sd/secrets.d/a/sub" "$sd/secrets.d/b" "$sd/a/home" "$sd/b/x" "$sd/secrets"
+unit_of a "$sd/secrets.d/a"
+secrets_ok() { # folder for instance b
+  XDG_CONFIG_HOME=$sx/config XDG_DATA_HOME=$sx/data PODS_STORE=$sd PODS_CONFIG=$tmp/none PODS_INSTANCE=b \
+    PODS_SECRETS_DIR=$1 PODS_SOURCED=1 sh -c '. ./op-server.sh; check_secrets' >/dev/null 2>&1
+}
+secrets_ok "$sd/secrets.d/b"; ok "secrets: own folder accepted" $? 0
+secrets_ok "$sd/secrets.d/a"; ok "secrets: the same folder as another instance accepted" $? 0
+secrets_ok "$sd/secrets.d/a/sub"; ok "secrets: inside the secrets of another instance refused" $? 1
+secrets_ok "$sd/secrets.d"; ok "secrets: around the secrets of another instance refused" $? 1
+secrets_ok "$sd/a/home"; ok "secrets: inside the data of another instance refused" $? 1
+secrets_ok "$sd/b/x"; ok "secrets: inside the own data refused" $? 1
+secrets_ok "$sd"; ok "secrets: around every store refused" $? 1
+unit_of a "$sd/secrets"
+secrets_ok "$sd/secrets.d/b"; ok "secrets: new folder next to the old shared one accepted" $? 0
+out=$(srv b 'secrets_doctor')
+case "$out" in "WARNING: instance a keeps its secrets in $sd/secrets,"*"mv $sd/secrets $sd/secrets.d/a"*) r=ok ;; *) r=bad ;; esac
+ok "secrets: doctor tells how to move the old folder" "$r" ok
+unit_of b "$sd/secrets"
+out=$(srv b 'secrets_doctor')
+case "$out" in "WARNING: instances a b share the secrets in $sd/secrets,"*) r=ok ;; *) r=bad ;; esac
+ok "secrets: doctor warns about shared secrets" "$r" ok
+ok "secrets: shared old folder, no move of one instance" "$(printf '%s\n' "$out" | grep -c '^        mv ')" 0
+unit_of a "$sd/secrets.d/a"; unit_of b "$sd/secrets.d/b"
+ok "secrets: doctor quiet with own folders" "$(srv b 'secrets_doctor')" ""
+ok "secrets: doctor runs the check" "$(sed -n '/^server_doctor() {/,/^}/p' op-server.sh | grep -c '^  secrets_doctor$')" 1
+
+# -i picks an instance by its settings file. Without it the instance is server, as before.
+ix=$tmp/ix
+mkdir -p "$ix/config/orca-pods"
+for n in gh server client secrets; do printf 'PODS_SECRETS_DIR=/x\n' >"$ix/config/orca-pods/$n.env"; done
+printf 'PODS_INSTANCE=other\n' >"$ix/config/orca-pods/odd.env"
+sel() { # code, arguments of op-server. PC and PI set PODS_CONFIG and PODS_INSTANCE.
+  code=$1; shift
+  XDG_CONFIG_HOME=$ix/config XDG_DATA_HOME=$ix/data PODS_STORE=$ix/store PODS_SOURCED=1 PC=${PC:-} PI=${PI:-} \
+    sh -c 'unset PODS_CONFIG PODS_INSTANCE; [ -z "$PC" ] || PODS_CONFIG=$PC; [ -z "$PI" ] || PODS_INSTANCE=$PI
+      . ./op-server.sh; '"$code" sh "$@" 2>&1
+}
+gh="gh $ix/config/orca-pods/gh.env status"
+ok "-i: settings and instance" "$(sel 'echo "$INSTANCE $CONFIG $*"' -i gh status)" "$gh"
+ok "--instance NAME" "$(sel 'echo "$INSTANCE $CONFIG $*"' --instance gh status)" "$gh"
+ok "--instance=NAME" "$(sel 'echo "$INSTANCE $CONFIG $*"' --instance=gh status)" "$gh"
+ok "-i: hints name the instance" "$(sel 'echo "$prog"' -i gh status)" "sh -i gh"
+ok "without -i: server as before" "$(sel 'echo "$INSTANCE $CONFIG $prog"' status)" "server $ix/config/orca-pods/server.env sh"
+out=$(sel : -i nope status); rc=$?
+ok "-i: missing settings refused" "$rc:$out" "1:No instance nope, $ix/config/orca-pods/nope.env is missing. Create it: sh create nope"
+out=$(PC=$tmp/none sel : -i gh status); ok "-i: other PODS_CONFIG refused" $? 1
+out=$(PC=$ix/config/orca-pods/gh.env sel 'echo "$INSTANCE"' -i gh status); ok "-i: the same PODS_CONFIG accepted" "$?:$out" 0:gh
+out=$(PI=work sel : -i gh status); ok "-i: other PODS_INSTANCE refused" $? 1
+out=$(sel : -i odd status); ok "-i: settings with another PODS_INSTANCE refused" "$?:$out" "1:$ix/config/orca-pods/odd.env sets PODS_INSTANCE=other, not odd."
+for args in '-i client' '-i secrets' '-i a/b' '-i Gh' '-i -x' '-i' '--instance=' '-i gh -i server'; do
+  # shellcheck disable=SC2086 # arguments split on purpose
+  out=$(sel 'echo started' $args status); rc=$?
+  case "$out" in *started*) rc=started ;; esac; ok "-i: '$args' refused" "$rc" 1
+done
+out=$(sel : -i '' status); ok "-i: empty name refused" $? 1
+out=$(PI=client sel : status); ok "instance client refused" $? 1
+
+# Without a choice: an instance server that does not exist fails and nothing gets created.
+dflt() { # command
+  sel 'require_user() { :; }; prepare_store() { echo prepared; }; show_status() { echo status; }
+    install_server() { echo installed; }; main "$@"' "$@"
+}
+mv "$ix/config/orca-pods/server.env" "$ix/server.env"
+out=$(dflt status); rc=$?
+ok "default missing: status fails" "$rc:$out" "1:No instance server yet. Run: sh install"
+ok "default missing: no store created" "$(test -e "$ix/store/server" && echo created)" ""
+ok "default missing: first install runs" "$(dflt install)" "prepared
+installed"
+mkdir -p "$ix/config/systemd/user"
+printf '[Service]\nEnvironment=PODS_CONFIG=%s\nEnvironment=PODS_INSTANCE=gh\n' "$ix/config/orca-pods/gh.env" \
+  >"$ix/config/systemd/user/orca-pods-gh.service"
+out=$(dflt shell); rc=$?
+ok "default missing: names the installed ones" "$rc:$out" "1:Instance server is not installed. Installed: gh. Pick one: sh -i NAME shell"
+out=$(dflt install); rc=$?
+case "$rc:$out" in "1:Instance server is not installed."*"Or create a new one: sh create NAME") r=ok ;; *) r=bad ;; esac
+ok "default missing: install points to create" "$r" ok
+ok "-i: the selected instance runs" "$(dflt -i gh status)" "prepared
+status"
+ok "default missing: help still works" "$(dflt help | grep -c '^Usage: ')" 1
+# Settings and data left after uninstall: no target while another instance is installed.
+mv "$ix/server.env" "$ix/config/orca-pods/server.env"; mkdir -p "$ix/store/server"
+out=$(dflt stop); rc=$?
+ok "default uninstalled: stop fails" "$rc:$out" "1:Instance server is not installed. Installed: gh. Pick one: sh -i NAME stop"
+out=$(dflt install); rc=$?
+case "$out" in *"Install server again: sh -i server install"*) r=ok ;; *) r=bad ;; esac; ok "default uninstalled: install names -i server" "$rc:$r" 1:ok
+rm -rf "$ix/store/server"
+ok "default uninstalled: no store created" "$(test -e "$ix/store/server" && echo created)" ""
+printf '[Service]\nEnvironment=PODS_CONFIG=%s\nEnvironment=PODS_INSTANCE=server\n' "$ix/config/orca-pods/server.env" \
+  >"$ix/config/systemd/user/orca-pods-server.service"
+ok "default installed: runs next to others" "$(dflt shell | head -n 1)" "prepared"
+rm "$ix/config/systemd/user/orca-pods-server.service" "$ix/config/systemd/user/orca-pods-gh.service"
+ok "default alone, not installed: runs as before" "$(dflt status)" "prepared
+status"
+printf '[Service]\nEnvironment=PODS_CONFIG=%s\nEnvironment=PODS_INSTANCE=gh\n' "$ix/config/orca-pods/gh.env" \
+  >"$ix/config/systemd/user/orca-pods-gh.service"
+for cmd in version packages self-update create instances; do
+  out=$(dflt -i gh "$cmd"); ok "-i: $cmd refused" "$?:$out" "1:$cmd takes no -i, it is not about one instance."
+done
+
+# create: a free port, an own secrets folder, then install. instances and doctor across instances.
+cx=$tmp/cx
+cr() { # code, arguments
+  code=$1; shift
+  XDG_CONFIG_HOME=${CXC:-$cx/config} XDG_DATA_HOME=$cx/data PODS_SOURCED=1 \
+    sh -c 'unset PODS_CONFIG PODS_INSTANCE PODS_STORE; . ./op-server.sh; set +e
+      ss() { printf "LISTEN 0 4096 127.0.0.1:6771 0.0.0.0:*\nLISTEN 0 4096 [::]:22 [::]:*\n"; }
+      install_new() { echo "install $1"; }; '"$code" sh "$@" 2>&1
+}
+cunit() { # name config
+  mkdir -p "$cx/config/systemd/user"
+  printf '[Service]\nEnvironment=PODS_CONFIG=%s\nEnvironment=PODS_INSTANCE=%s\n' "$2" "$1" >"$cx/config/systemd/user/orca-pods-$1.service"
+}
+mkdir -p "$cx/config/orca-pods"
+printf 'PODS_SECRETS_DIR=/x\n' >"$cx/config/orca-pods/server.env"
+printf 'PODS_PORT=6770\n' >"$cx/config/orca-pods/gh.env"
+printf 'PODS_PORT=6772\n' >"$cx/config/orca-pods/client.env"
+ok "port: settings, listening sockets, client.env ignored" "$(cr free_port)" 6772
+printf 'PODS_PORT=6772\n' >"$cx/elsewhere.env"; cunit far "$cx/elsewhere.env"
+ok "port: settings of an installed instance elsewhere" "$(cr free_port)" 6773
+out=$(cr 'create_instance "$1"' work); rc=$?
+ok "create: installs the new instance" "$rc:$(printf '%s\n' "$out" | tail -n 1)" "0:install work"
+ok "create: settings" "$(cat "$cx/config/orca-pods/work.env")" "PODS_INSTANCE=\"work\"
+PODS_PORT=6773
+PODS_SECRETS_DIR=\"$cx/data/orca-pods/secrets.d/work\""
+ok "create: secrets only for the owner" "$(stat -c %a "$cx/data/orca-pods/secrets.d/work")" 700
+cr 'create_instance "$1"' other >/dev/null
+ok "create: the next one gets the next port" "$(grep PODS_PORT "$cx/config/orca-pods/other.env")" "PODS_PORT=6774"
+ok "create: two instances, two secrets folders" "$(grep -h PODS_SECRETS_DIR "$cx/config/orca-pods/work.env" "$cx/config/orca-pods/other.env" | sort -u | grep -c .)" 2
+out=$(cr 'create_instance "$1"' work); ok "create: existing settings refused" $? 1
+mkdir -p "$cx/data/orca-pods/old"
+out=$(cr 'create_instance "$1"' old); ok "create: existing data refused" "$?:$(test -e "$cx/config/orca-pods/old.env" && echo written)" 1:
+cunit taken "$cx/none.env"
+out=$(cr 'create_instance "$1"' taken); ok "create: installed name refused" $? 1
+for n in '' client secrets 'A' 'a/b' '-x'; do
+  out=$(cr 'create_instance "$1"' "$n"); ok "create: name '$n' refused" $? 1
+done
+rm -f "$cx/config/systemd/user/orca-pods-taken.service"
+
+# instances: one row per installed instance, from its own settings.
+ok "instances: none installed" "$(CXC=$tmp/empty cr list_instances)" "No instance installed. Run: sh install, or: sh create NAME"
+cunit work "$cx/config/orca-pods/work.env"; cunit gone "$cx/config/orca-pods/gone.env"
+out=$(cr 'for_instance() { echo "row $1 $2 $3"; }; list_instances')
+ok "instances: header" "$(printf '%s\n' "$out" | head -n 1)" "NAME             PORT   STATE    DEVICES  STORE  SECRETS"
+ok "instances: a row from each instance" "$(printf '%s\n' "$out" | grep -c "^row work $cx/config/orca-pods/work.env instance_row$")" 1
+case "$out" in *"gone             -      no settings -        $cx/config/orca-pods/gone.env is missing"*) r=ok ;; *) r=bad ;; esac
+ok "instances: missing settings shown" "$r" ok
+row() { # running? orca-devices output
+  R=$1 D=$2 XDG_CONFIG_HOME=$cx/config XDG_DATA_HOME=$cx/data PODS_SOURCED=1 PODS_CONFIG=$cx/config/orca-pods/work.env \
+    PODS_INSTANCE=work sh -c 'unset PODS_STORE; . ./op-server.sh; mkdir -p "$STORE/podman"
+      podman() { :; }; running() { [ "$R" = 1 ]; }; pod() { printf "%s\n" "$D"; }; instance_row'
+}
+ok "instances: running row" "$(row 1 "978c2014  laptop  paired
+1234abcd  phone  paired")" "work             6773   running  2        $cx/data/orca-pods/work  $cx/data/orca-pods/secrets.d/work"
+ok "instances: no devices" "$(row 1 'No paired devices.' | awk '{ print $4 }')" 0
+ok "instances: stopped row" "$(row 0 '' | awk '{ print $3, $4 }')" "stopped -"
+
+# doctor across instances: a port twice and missing settings fail.
+out=$(cr instances_doctor); rc=$?
+ok "doctor: missing settings fail" "$rc:$out" "1:FAIL  instance gone: its settings $cx/config/orca-pods/gone.env are missing. Remove it: PODS_CONFIG=/dev/null PODS_INSTANCE=gone sh uninstall"
+rm -f "$cx/config/systemd/user/orca-pods-gone.service"
+ok "doctor: distinct ports pass" "$(cr instances_doctor; echo "rc=$?")" "rc=0"
+cunit dup "$cx/config/orca-pods/work.env"
+out=$(cr instances_doctor); rc=$?
+case "$rc:$out" in "1:FAIL  instances"*" use the same port 6773"*) r=ok ;; *) r=bad ;; esac; ok "doctor: a port twice fails" "$r" ok
+rm -f "$cx/config/systemd/user/orca-pods-dup.service"
+out=$(cr 'doctor() { echo host; }; secrets_doctor() { :; }; for_instance() { echo "each $1 $3"; }; server_doctor() { echo single; }
+  doctor_cmd')
+ok "doctor: several instances, the host once and each instance" "$out" "host
+=== far
+each far instance_doctor
+=== work
+each work instance_doctor"
+out=$(cr 'doctor() { echo host; }; secrets_doctor() { :; }; for_instance() { echo "each $1"; }; server_doctor() { echo single; }
+  doctor_cmd' -i work)
+ok "doctor: -i checks that instance only" "$(printf '%s\n' "$out" | head -n 1)" single
+
+# update, restart and orca-update without -i: every installed instance, a failure does not stop the rest.
+ax=$tmp/ax
+aunit() { # name
+  mkdir -p "$ax/config/systemd/user" "$ax/config/orca-pods"
+  printf 'PODS_SECRETS_DIR=/x\n' >"$ax/config/orca-pods/$1.env"
+  printf '[Service]\nEnvironment=PODS_CONFIG=%s\nEnvironment=PODS_INSTANCE=%s\n' "$ax/config/orca-pods/$1.env" "$1" \
+    >"$ax/config/systemd/user/orca-pods-$1.service"
+}
+all() { # arguments of op-server. STOPPED and FAILING name instances.
+  XDG_CONFIG_HOME=$ax/config XDG_DATA_HOME=$ax/data PODS_SOURCED=1 STOPPED=${STOPPED:-} FAILING=${FAILING:-} \
+    sh -c 'unset PODS_CONFIG PODS_INSTANCE PODS_STORE; . ./op-server.sh; set +e
+      require_user() { :; }; prepare_store() { echo "single $INSTANCE"; }
+      update_all() { echo "update $INSTANCE"; }; show_status() { echo "status $INSTANCE"; }; restart_server() { echo "restart $INSTANCE"; }; orca_update() { echo "orca-update $*"; }
+      for_instance() { case " $STOPPED " in *" $1 "*) return 1 ;; esac; }
+      run_for_instance() { echo "run $1 $3 ${4:-}"; case " $FAILING " in *" $1 "*) return 1 ;; esac; }
+      main "$@"' sh "$@" 2>&1
+}
+aunit server
+ok "all: server alone, as before" "$(all update)" "single server
+update server"
+aunit gh
+out=$(all update </dev/null); rc=$?
+ok "all: several without a terminal need --yes" "$rc:$out" "1:Several instances: gh, server. Run update for all with --yes, or for one: sh -i NAME update"
+out=$(FAILING=gh all update --yes); rc=$?
+ok "all: a failure does not stop the rest" "$rc:$out" "1:=== gh
+run gh update 
+=== server
+run server update 
+
+FAIL  gh
+OK    server
+RESULT: 1 failed"
+out=$(STOPPED=gh all restart --yes); rc=$?
+ok "all: restart skips a stopped instance" "$rc:$(printf '%s\n' "$out" | grep -e '^run' -e '^SKIP' -e '^RESULT')" "0:run server restart 
+SKIP  gh, not running
+RESULT: all OK"
+out=$(STOPPED=gh all orca-update --yes 1.4.255)
+ok "all: orca-update passes the version, skips a stopped one" "$(printf '%s\n' "$out" | grep -e '^run' -e '^SKIP')" "run server orca-update 1.4.255
+SKIP  gh, not running"
+out=$(STOPPED=gh all update --yes)
+ok "all: update also pulls for a stopped instance" "$(printf '%s\n' "$out" | grep -c '^run ')" 2
+ok "all: -i acts on one instance" "$(all -i gh update)" "single gh
+update gh"
+ok "all: -i takes --yes" "$(all -i gh orca-update --yes 1.4.255)" "single gh
+orca-update 1.4.255"
+rm "$ax/config/systemd/user/orca-pods-server.service" "$ax/config/orca-pods/server.env"
+ok "all: one other instance, no question" "$(all restart </dev/null | grep '^run')" "run gh restart "
+ok "all: status of the other instance" "$(all status)" "=== gh
+  run gh status "
+aunit server
+out=$(STOPPED=gh FAILING=gh all status); rc=$?
+ok "all: status of every instance, fails when one is not running" "$rc:$out" "1:=== gh
+  run gh status 
+
+=== server
+  run server status "
+ok "all: status with -i, one instance" "$(all -i gh status)" "single gh
+status gh"
+
+# Images: after a start the leftovers go, uninstall removes the image of the instance.
+ok "start: prunes images after the server runs" "$(sed -n '/^start_server() {/,/^}/p' op-server.sh | grep -A1 'pod image prune -f' | tail -n 1)" '  echo "Server running on 127.0.0.1:$PORT."'
+out=$(L=$tmp/un.log PODS_SOURCED=1 sh -c '. ./op-server.sh; set +e
+  systemctl() { :; }; teardown() { echo teardown >>"$L"; }; pod() { echo "pod $*" >>"$L"; }; uninstall_server' 2>&1)
+ok "uninstall: removes the image after the containers" "$(cat "$tmp/un.log")" "teardown
+pod rmi -af"
+case "$out" in "Service and image removed."*) r=ok ;; *) r=bad ;; esac; ok "uninstall: says the image is gone" "$r" ok
+# What uninstall keeps, with the commands to delete it. Shared secrets stay out of them.
+ux=$tmp/ux
+mkdir -p "$ux/config/orca-pods" "$ux/config/systemd/user" "$ux/data/orca-pods/old/home" "$ux/data/orca-pods/secrets"
+for n in old gh; do printf 'PODS_SECRETS_DIR="%s"\n' "$ux/data/orca-pods/secrets" >"$ux/config/orca-pods/$n.env"; done
+printf '[Service]\nEnvironment=PODS_CONFIG=%s\nEnvironment=PODS_INSTANCE=gh\n' "$ux/config/orca-pods/gh.env" \
+  >"$ux/config/systemd/user/orca-pods-gh.service"
+kept() {
+  XDG_CONFIG_HOME=$ux/config XDG_DATA_HOME=$ux/data PODS_SOURCED=1 sh -c '
+    unset PODS_CONFIG PODS_INSTANCE PODS_STORE; . ./op-server.sh; set +e; kept_after_uninstall' sh -i old 2>&1
+}
+ok "uninstall: names what it kept" "$(kept)" "Kept for a new install. Delete by hand if instance old should go:
+  settings  rm \"$ux/config/orca-pods/old.env\"
+  data      podman unshare rm -rf \"$ux/data/orca-pods/old\"
+  secrets   $ux/data/orca-pods/secrets is used by gh too, keep it."
+rm "$ux/config/systemd/user/orca-pods-gh.service"
+ok "uninstall: secrets of its own can go" "$(kept | tail -n 1)" "  secrets   rm -rf \"$ux/data/orca-pods/secrets\""
+
+# rename-instance: uninstall, move data, settings and the default secrets folder, fresh image store, install.
+rx=$tmp/rx
+rlay() { # layout of an installed instance server with the default secrets folder
+  rm -rf "$rx"; mkdir -p "$rx/config/orca-pods" "$rx/config/systemd/user" "$rx/data/orca-pods/server/podman/x" \
+    "$rx/data/orca-pods/server/home" "$rx/data/orca-pods/secrets.d/server/github"
+  printf 'PODS_SECRETS_DIR="%s"\nPODS_TOOLS="agy"\n' "$rx/data/orca-pods/secrets.d/server" >"$rx/config/orca-pods/server.env"
+  printf '[Service]\nEnvironment=PODS_CONFIG=%s\nEnvironment=PODS_INSTANCE=server\n' "$rx/config/orca-pods/server.env" \
+    >"$rx/config/systemd/user/orca-pods-server.service"
+  echo m >"$rx/data/orca-pods/server/machine-id"; echo t >"$rx/data/orca-pods/secrets.d/server/github/example-user.token"
+}
+ren() { # arguments of rename-instance
+  L=$rx/log XDG_CONFIG_HOME=$rx/config XDG_DATA_HOME=$rx/data PODS_SOURCED=1 sh -c '
+    unset PODS_CONFIG PODS_INSTANCE PODS_STORE; . ./op-server.sh; set +e
+    run_for_instance() { echo "$3 $1 $2" >>"$L"; [ "$3" != uninstall ] || rm -f "$UNIT_DIR/orca-pods-$1.service"; }
+    for_instance() { return 1; }; podman() { shift; "$@"; }
+    rename_instance "$@"' sh "$@" 2>&1
+}
+rlay
+out=$(ren server gh); rc=$?
+ok "rename: runs" "$rc" 0
+ok "rename: uninstall, then install with the new settings" "$(cat "$rx/log")" "uninstall server $rx/config/orca-pods/server.env
+install gh $rx/config/orca-pods/gh.env"
+ok "rename: settings renamed, instance and default secrets set" "$(cat "$rx/config/orca-pods/gh.env")" "PODS_SECRETS_DIR=\"$rx/data/orca-pods/secrets.d/gh\"
+PODS_TOOLS=\"agy\"
+PODS_INSTANCE=\"gh\""
+ok "rename: old settings gone" "$(test -e "$rx/config/orca-pods/server.env" && echo kept)" ""
+ok "rename: data moved, image store dropped" "$(cat "$rx/data/orca-pods/gh/machine-id"):$(test -d "$rx/data/orca-pods/gh/home" && echo home):$(test -e "$rx/data/orca-pods/gh/podman" && echo podman)" "m:home:"
+ok "rename: secrets moved" "$(cat "$rx/data/orca-pods/secrets.d/gh/github/example-user.token")" t
+case "$out" in *"For the new name: sh -i gh login") r=ok ;; *) r=bad ;; esac; ok "rename: names the Tailscale login" "$r" ok
+rlay; printf 'PODS_INSTANCE="server"\nPODS_SECRETS_DIR="/elsewhere"\n' >"$rx/config/orca-pods/server.env"
+ren server gh >/dev/null
+ok "rename: an own secrets folder stays, PODS_INSTANCE replaced" "$(cat "$rx/config/orca-pods/gh.env")" "PODS_INSTANCE=\"gh\"
+PODS_SECRETS_DIR=\"/elsewhere\""
+for c in 'gh-taken-config' 'gh-taken-data' 'missing' 'bad-name' 'elsewhere'; do
+  rlay
+  case $c in
+    gh-taken-config) : >"$rx/config/orca-pods/gh.env"; args="server gh" ;;
+    gh-taken-data) mkdir -p "$rx/data/orca-pods/gh"; args="server gh" ;;
+    missing) args="nope gh" ;;
+    bad-name) args="server Gh" ;;
+    elsewhere) mv "$rx/config/orca-pods/server.env" "$rx/server.env"
+      sed -i "s|=$rx/config/orca-pods/server.env|=$rx/server.env|" "$rx/config/systemd/user/orca-pods-server.service"; args="server gh" ;;
+  esac
+  # shellcheck disable=SC2086 # two names
+  out=$(ren $args); rc=$?
+  ok "rename: $c refused before anything changes" "$rc:$(cat "$rx/log" 2>/dev/null):$(test -d "$rx/data/orca-pods/server/podman" && echo kept)" "1::kept"
+done
+
+# status names the settings, the data and the secrets, and says when a default applies.
+stat_of() { # PODS_STORE, PODS_SECRETS_DIR
+  PS=$1 PSD=$2 PODS_SOURCED=1 sh -c 'unset PODS_STORE PODS_SECRETS_DIR; [ -z "$PS" ] || PODS_STORE=$PS
+    [ -z "$PSD" ] || PODS_SECRETS_DIR=$PSD; . ./op-server.sh; set +e; running() { return 1; }; show_status' 2>&1
+}
+ok "status: stopped, files with defaults" "$(stat_of '' '')" "The server is not running.
+
+Files
+  Settings  $tmp/none, missing
+  Data      $XDG_DATA_HOME/orca-pods/server, the default
+  Secrets   none, PODS_SECRETS_DIR is not set, the server will not start"
+ok "status: files from the settings" "$(stat_of "$tmp/st" "$tmp/sec" | tail -n 2)" "  Data      $tmp/st/server
+  Secrets   $tmp/sec"
+# Running: state first, a heading that says whether anything is newer, devices, files last.
+run_status() { # running Orca, latest Orca, image state, latest release
+  O=$1 L=$2 I=$3 R=$4 PODS_SOURCED=1 PODS_SECRETS_DIR=/x sh -c '. ./op-server.sh; set +e; prog=op-server; VERSION=v0.4.0
+    running() { :; }; tailscale_state() { echo Running; }; proc_warning() { :; }; git_identity_check() { :; }
+    orca_running() { echo "$O"; }; orca_latest() { echo "$L"; }; image_state() { echo "$I"; }; latest_release() { echo "$R"; }
+    pod() { echo "978c2014  laptop  paired 2026-11-20 08:38 UTC"; }; show_status' 2>&1
+}
+ok "status: all up to date" "$(run_status 1.4.285 1.4.285 current v0.4.0 | head -n 12)" "Server running on 127.0.0.1:6769, Tailscale: Running.
+
+Updates: everything up to date
+  Orca      1.4.285, up to date
+  Image     up to date
+  Script    v0.4.0, up to date
+
+Devices
+  978c2014  laptop  paired 2026-11-20 08:38 UTC
+
+Files
+  Settings  $tmp/none, missing"
+ok "status: newer versions named in the heading" "$(run_status 1.4.241 1.4.285 newer v0.5.0 | sed -n '3,6p')" "Updates available: Orca, image, script
+  Orca      1.4.241, 1.4.285 available: op-server orca-update
+  Image     a newer one is available, it may carry security updates: op-server update
+  Script    v0.4.0, v0.5.0 available: op-server self-update"
+ok "status: offline, nothing claimed" "$(run_status 1.4.241 '' unknown '' | sed -n 3p)" "Updates: none found, could not check: Orca, image, script"
+
+# rename still names a device, with a warning.
+out=$(PODS_SOURCED=1 sh -c '. ./op-server.sh; set +e
+  require_user() { :; }; prepare_store() { :; }; rename_device() { echo "device $*"; }; main rename 1a2b laptop' 2>&1)
+ok "rename: still names a device" "$out" "WARNING: rename is now rename-device.
+device 1a2b laptop"
+
 # Every DEPRECATED(<id>) comment has an entry in DEPRECATED.md and every entry still a comment.
 marked=$(grep -rhoE --exclude-dir=.git --exclude-dir=dist --exclude-dir=.local --exclude=DEPRECATED.md \
   'DEPRECATED\([a-z0-9-]+\)' . | sed 's/^DEPRECATED(\(.*\))$/\1/' | sort -u)

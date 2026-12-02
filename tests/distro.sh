@@ -25,7 +25,11 @@ esac
 for role in client server; do
   cmd=$(sh "/t/op-$role" packages)
   echo "+ $cmd"
-  eval "${cmd#sudo } $yes" >/dev/null 2>&1
+  # Quiet unless it fails, then the end of its output says why the checks below miss tools.
+  if ! out=$(eval "${cmd#sudo } $yes" 2>&1); then
+    echo "Installing the packages failed:"
+    printf "%s\n" "$out" | tail -n 20
+  fi
 done
 useradd -m t
 grep -q "^t:" /etc/subuid 2>/dev/null || echo "t:100000:65536" >>/etc/subuid
@@ -45,8 +49,15 @@ for image in "$@"; do
     sleep $((try * 5))
   done
   out=$("$CT" run --rm -v "$PWD/dist:/t:ro" "$image" sh -c "$inner" 2>&1) && rc=0 || rc=$?
-  printf '%s\n' "$out" | tail -n 5
-  if [ "$rc" -eq 0 ]; then echo "OK    $image"; else echo "FAIL  $image"; fails=$((fails + 1)); fi
+  # A failure shows more, so the reason of a failed install is in the log too.
+  if [ "$rc" -eq 0 ]; then
+    printf '%s\n' "$out" | tail -n 5
+    echo "OK    $image"
+  else
+    printf '%s\n' "$out" | tail -n 40
+    echo "FAIL  $image"
+    fails=$((fails + 1))
+  fi
 done
 if [ "$fails" -ne 0 ]; then echo "RESULT: $fails failed"; exit 1; fi
 echo "RESULT: all OK"

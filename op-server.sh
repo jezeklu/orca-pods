@@ -3,11 +3,56 @@
 # Run it with help for the commands.
 
 ROLE=server
+# -i NAME picks an instance by its settings file, so it comes before the settings load.
+SELECTED=""
+case "${1:-}" in
+  -i|--instance) SELECTED=${2:-}; [ -z "$SELECTED" ] || shift 2 ;;
+  --instance=*) SELECTED=${1#--instance=}; [ -z "$SELECTED" ] || shift ;;
+esac
+case "${1:-}" in
+  -i|--instance|--instance=*) echo "Usage: ${0##*/} -i NAME COMMAND" >&2; exit 1 ;;
+esac
+# Settings named in the environment pick the instance too, the unit starts it that way.
+CHOSEN="$SELECTED${PODS_CONFIG:-}${PODS_INSTANCE:-}"
+if [ -n "$SELECTED" ]; then
+  case "$SELECTED" in
+    *[!a-z0-9-]*|-*) echo "Invalid instance name '$SELECTED', use lowercase letters, digits and dashes." >&2; exit 1 ;;
+  esac
+  selected_config="${XDG_CONFIG_HOME:-$HOME/.config}/orca-pods/$SELECTED.env"
+  if [ -n "${PODS_CONFIG:-}" ] && [ "$(readlink -m "$PODS_CONFIG")" != "$(readlink -m "$selected_config")" ]; then
+    echo "-i $SELECTED and PODS_CONFIG=$PODS_CONFIG name different settings, use one of them." >&2
+    exit 1
+  fi
+  if [ -n "${PODS_INSTANCE:-}" ] && [ "$PODS_INSTANCE" != "$SELECTED" ]; then
+    echo "-i $SELECTED and PODS_INSTANCE=$PODS_INSTANCE name different instances, use one of them." >&2
+    exit 1
+  fi
+  if [ ! -f "$selected_config" ]; then
+    echo "No instance $SELECTED, $selected_config is missing. Create it: ${0##*/} create $SELECTED" >&2
+    exit 1
+  fi
+  PODS_CONFIG=$selected_config
+  PODS_INSTANCE=$SELECTED
+fi
+
 # @include common.sh
 . "$(dirname "$(readlink -f "$0")")/lib/common.sh"
 
+if [ -n "$SELECTED" ]; then
+  [ "$INSTANCE" = "$SELECTED" ] || { echo "$CONFIG sets PODS_INSTANCE=$INSTANCE, not $SELECTED." >&2; exit 1; }
+  # Every hint names the instance, so it can be run as printed.
+  prog="$prog -i $SELECTED"
+fi
+# client.env belongs to op-client.
+[ "$INSTANCE" != client ] || { echo "The instance name client is taken by op-client." >&2; exit 1; }
+
 PORT="${PODS_PORT:-6769}"
-DEFAULT_SECRETS="${XDG_DATA_HOME:-$HOME/.local/share}/orca-pods/secrets"
+DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+# One folder per instance, so a new instance never gets the tokens of another one. The dot keeps it
+# apart from the stores, an instance name has none.
+DEFAULT_SECRETS="$DATA_HOME/orca-pods/secrets.d/$INSTANCE"
+# DEPRECATED(shared-secrets): the default before v0.4.0, shared by every instance. doctor tells how to move it.
+OLD_SECRETS="$DATA_HOME/orca-pods/secrets"
 SECRETS="${PODS_SECRETS_DIR:-}"
 RUNTIMES="${PODS_RUNTIMES:-}"
 case "$RUNTIMES" in
@@ -28,7 +73,10 @@ esac
 SERVER_IMAGE=orca-pods
 HOME_DIR="$STORE/home"
 STATE_DIR="$STORE/state"
-UNIT="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/orca-pods-$INSTANCE.service"
+UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+# Where -i and create look for the settings of an instance.
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/orca-pods"
+UNIT="$UNIT_DIR/orca-pods-$INSTANCE.service"
 
 # The image PATH starts in the home of dev, which dev controls. Root gets a fixed one.
 ROOT_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -38,6 +86,11 @@ root_exec() { # command...
 
 running() {
   [ "$(pod container inspect --format '{{.State.Running}}' orca-pods-server 2>/dev/null)" = true ]
+}
+
+# Also when Podman or the store is missing, without creating the store.
+instance_running() {
+  command -v podman >/dev/null && [ -d "$STORE/podman" ] && running
 }
 
 require_running() {
@@ -62,6 +115,107 @@ check_secrets() {
     "$real"/*) echo "PODS_SECRETS_DIR must not be the home directory or above it." >&2; return 1 ;;
   esac
   [ -d "$SECRETS" ] || { echo "Directory $SECRETS is missing." >&2; return 1; }
+  check_secrets_apart "$real"
+}
+
+# Installed instances, one line each: the name and the settings file, as their units start them.
+installed_instances() {
+  for unit in "$UNIT_DIR"/orca-pods-*.service; do
+    [ -f "$unit" ] || continue
+    name=$(sed -n 's/^Environment=PODS_INSTANCE=//p' "$unit")
+    config=$(sed -n 's/^Environment=PODS_CONFIG=//p' "$unit")
+    [ -n "$name" ] || continue
+    printf '%s %s\n' "$name" "$config"
+  done
+}
+
+# Settings of another instance come from its file only, the way its unit starts it.
+# A file that does not load gives empty values.
+instance_secrets() { # config
+  # shellcheck disable=SC1090
+  ( unset PODS_SECRETS_DIR; [ ! -f "$1" ] || . "$1" >/dev/null 2>&1; echo "${PODS_SECRETS_DIR:-}" ) 2>/dev/null || true
+}
+
+instance_store() { # name config
+  # shellcheck disable=SC1090
+  ( unset PODS_STORE; [ ! -f "$2" ] || . "$2" >/dev/null 2>&1; echo "${PODS_STORE:-$DATA_HOME/orca-pods}/$1" ) 2>/dev/null || true
+}
+
+instance_port() { # config
+  # shellcheck disable=SC1090
+  ( unset PODS_PORT; [ ! -f "$1" ] || . "$1" >/dev/null 2>&1; echo "${PODS_PORT:-6769}" ) 2>/dev/null || true
+}
+
+# Runs a function of this script for another instance, in a fresh shell that loads its settings
+# the way its unit does. Its hints name the instance.
+for_instance() { # name config function
+  PODS_SOURCED=1 PODS_CONFIG=$2 PODS_INSTANCE=$1 sh -c '. "$0"; prog="$prog -i $1"; "$2"' "$(readlink -f "$0")" "$1" "$3"
+}
+
+# True when the paths are the same or one is inside the other. Both resolved.
+paths_overlap() { # path path
+  case "$1/" in "$2"/*) return 0 ;; esac
+  case "$2/" in "$1"/*) return 0 ;; esac
+  return 1
+}
+
+# The container sees everything below its secrets folder. It must not hold the data of an instance,
+# nor the secrets of another one. The very same folder is a choice, doctor warns about it.
+check_secrets_apart() { # resolved secrets folder
+  if paths_overlap "$1" "$(readlink -m "$STORE")"; then
+    echo "PODS_SECRETS_DIR must not overlap the data of this instance, $STORE." >&2
+    return 1
+  fi
+  installed_instances | while read -r name config; do
+    [ "$name" != "$INSTANCE" ] || continue
+    store=$(readlink -m "$(instance_store "$name" "$config")")
+    if paths_overlap "$1" "$store"; then
+      echo "PODS_SECRETS_DIR must not overlap the data of instance $name, $store." >&2
+      exit 1
+    fi
+    other=$(instance_secrets "$config")
+    [ -n "$other" ] || continue
+    other=$(readlink -m "$other")
+    [ "$other" != "$1" ] || continue
+    if paths_overlap "$1" "$other"; then
+      echo "PODS_SECRETS_DIR must not be inside the secrets of instance $name, $other, or contain them." >&2
+      exit 1
+    fi
+  done
+}
+
+# Secrets that several instances share, and the old shared default. Warnings only, files never move.
+secrets_doctor() {
+  tab=$(printf '\t')
+  list=$(installed_instances | while read -r name config; do
+    secrets=$(instance_secrets "$config")
+    [ -z "$secrets" ] || printf '%s\t%s\t%s\n' "$(readlink -m "$secrets")" "$name" "$config"
+  done | sort)
+  [ -n "$list" ] || return 0
+  shared=$(printf '%s\n' "$list" | awk -F '\t' '{ n[$1]++; names[$1] = names[$1] " " $2 }
+    END { for (s in n) if (n[s] > 1) print s "\t" names[s] }')
+  printf '%s\n' "$shared" | while IFS=$tab read -r secrets names; do
+    [ -n "$secrets" ] || continue
+    echo "WARNING: instances$names share the secrets in $secrets, each sees the tokens of the others."
+    echo "      Unless that is on purpose, give each its own folder, $DATA_HOME/orca-pods/secrets.d/<name>,"
+    echo "      move only the tokens it needs there, set PODS_SECRETS_DIR in its settings and restart it."
+  done
+  # DEPRECATED(shared-secrets): one instance alone in the old folder. Shared, the warning above covers it.
+  old=$(readlink -m "$OLD_SECRETS")
+  case "
+$shared" in *"
+$old$tab"*) return 0 ;; esac
+  printf '%s\n' "$list" | while IFS=$tab read -r secrets name config; do
+    [ "$secrets" = "$old" ] || continue
+    new="$DATA_HOME/orca-pods/secrets.d/$name"
+    echo "WARNING: instance $name keeps its secrets in $old, the old folder that new instances no longer use."
+    echo "      Move it to a folder of its own:"
+    echo "        systemctl --user stop orca-pods-$name.service"
+    echo "        install -d -m 700 $DATA_HOME/orca-pods/secrets.d"
+    echo "        mv $old $new"
+    echo "      Set PODS_SECRETS_DIR=\"$new\" in $config, then:"
+    echo "        systemctl --user start orca-pods-$name.service"
+  done
 }
 
 # Nested containers: the server maps 0:1:165536, so the user needs that many subordinate UIDs and GIDs,
@@ -159,8 +313,9 @@ nested_live_map() {
   return 1
 }
 
-# git copies the git settings of the host at install, systemctl and loginctl run the unit.
-SERVER_TOOLS="git systemctl loginctl"
+# git copies the git settings of the host at install, systemctl and loginctl run the unit,
+# ss tells create which ports are taken.
+SERVER_TOOLS="git systemctl loginctl ss"
 SERVER_PACKAGES="git systemd"
 
 # The shared doctor stays as it is, the client and other roles call it too.
@@ -168,6 +323,7 @@ server_doctor() {
   bad=0
   # shellcheck disable=SC2086 # list of tools
   doctor $SERVER_TOOLS || bad=1
+  secrets_doctor
   [ "$CONTAINERS" = 1 ] || return "$bad"
   if nested_ids_files; then
     require_user
@@ -183,9 +339,65 @@ server_doctor() {
 # A running server also tells whether its git can commit, install does that check on its own.
 doctor_cmd() {
   bad=0
-  server_doctor || bad=1
-  if command -v podman >/dev/null && [ -d "$STORE/podman" ] && running; then git_identity_check; fi
+  if [ -n "$CHOSEN" ] || [ -z "$(installed_instances | grep -v "^$INSTANCE ")" ]; then
+    server_doctor || bad=1
+    if instance_running; then git_identity_check; fi
+  else
+    # Several instances: the host once, then what each instance needs.
+    # shellcheck disable=SC2086 # list of tools
+    doctor $SERVER_TOOLS || bad=1
+    secrets_doctor
+    installed_instances | {
+      failed=0
+      while read -r name config; do
+        echo "=== $name"
+        for_instance "$name" "$config" instance_doctor || failed=1
+      done
+      exit "$failed"
+    } || bad=1
+  fi
+  instances_doctor || bad=1
   return "$bad"
+}
+
+# The checks of one instance that the host part does not cover.
+instance_doctor() {
+  bad=0
+  if [ "$CONTAINERS" = 1 ]; then
+    if nested_ids_files; then
+      require_user
+      prepare_store
+      nested_live_map || bad=1
+    else
+      bad=1
+    fi
+    proc_warning
+  fi
+  if instance_running; then git_identity_check; fi
+  echo "OK    instance $INSTANCE checked"
+  return "$bad"
+}
+
+# Installed instances that cannot start: a port twice, or a unit whose settings are gone.
+instances_doctor() {
+  installed_instances | {
+    failed=0
+    while read -r name config; do
+      [ -f "$config" ] && continue
+      # -i needs the settings, so the hint names the instance the way its unit does.
+      echo "FAIL  instance $name: its settings $config are missing. Remove it: PODS_CONFIG=/dev/null PODS_INSTANCE=$name ${0##*/} uninstall"
+      failed=1
+    done
+    exit "$failed"
+  } || return 1
+  clashes=$(installed_instances | while read -r name config; do
+    printf '%s %s\n' "$(instance_port "$config")" "$name"
+  done | awk '{ n[$1]++; names[$1] = names[$1] " " $2 } END { for (p in n) if (n[p] > 1) print p ":" names[p] }')
+  [ -n "$clashes" ] || return 0
+  printf '%s\n' "$clashes" | while IFS=: read -r port names; do
+    echo "FAIL  instances$names use the same port $port, only one of them can start. Change PODS_PORT."
+  done
+  return 1
 }
 
 # Read access for dev only, the default ACL covers files added later.
@@ -389,6 +601,8 @@ start_server() {
   [ -z "$TOOLS" ] || echo "Installing $TOOLS if missing..."
   # shellcheck disable=SC2086 # list of tools
   [ -z "$TOOLS" ] || pod exec --user dev orca-pods-server orca-tools $TOOLS || echo "WARNING: could not install PODS_TOOLS ($TOOLS)." >&2
+  # Images an earlier start or update left behind. The store is private, so no other image is touched.
+  pod image prune -f >/dev/null 2>&1 || true
   echo "Server running on 127.0.0.1:$PORT."
 }
 
@@ -422,21 +636,86 @@ orca_versions() {
   fi
 }
 
+# Where this instance keeps its settings, data and secrets, also when a default applies.
+status_files() {
+  echo "Files"
+  if [ -f "$CONFIG" ]; then status_row Settings "$CONFIG"; else status_row Settings "$CONFIG, missing"; fi
+  if [ -n "${PODS_STORE:-}" ]; then status_row Data "$STORE"; else status_row Data "$STORE, the default"; fi
+  if [ -n "$SECRETS" ]; then
+    status_row Secrets "$SECRETS"
+  else
+    status_row Secrets "none, PODS_SECRETS_DIR is not set, the server will not start"
+  fi
+}
+
+status_row() { # label text
+  printf '  %-9s %s\n' "$1" "$2"
+}
+
+# Most used first: whether it runs, then whether anything is newer, the devices, the files last.
+# The heading of the updates says in one line whether there is something to do.
 show_status() {
-  if ! running; then echo "The server is not running."; return 1; fi
-  echo "Server running on 127.0.0.1:$PORT."
+  if ! running; then
+    echo "The server is not running."
+    echo
+    status_files
+    return 1
+  fi
+  echo "Server running on 127.0.0.1:$PORT, Tailscale: $(tailscale_state || true)."
   proc_warning
   git_identity_check
-  echo "Tailscale: $(tailscale_state || true)"
-  orca_versions
-  ! image_outdated || echo "Image: a newer one is available, it may carry security updates: $prog update"
-  release_line "$(latest_release || true)"
-  echo "Paired devices:"
+  newer="" unknown=""
+
+  now=$(orca_running || true)
+  latest=$(orca_latest)
+  if [ -z "$now" ]; then
+    orca_line="not ready yet${latest:+, $latest is the latest}"
+  elif [ -z "$latest" ]; then
+    orca_line="$now, the latest version is unknown"; unknown="$unknown, Orca"
+  elif [ "$now" = "$latest" ]; then
+    orca_line="$now, up to date"
+  else
+    orca_line="$now, $latest available: $prog orca-update"; newer="$newer, Orca"
+  fi
+
+  case "$(image_state)" in
+    current) image_line="up to date" ;;
+    newer) image_line="a newer one is available, it may carry security updates: $prog update"; newer="$newer, image" ;;
+    *) image_line="unknown, the registry did not answer"; unknown="$unknown, image" ;;
+  esac
+
+  release=$(latest_release || true)
+  if [ "$VERSION" = dev ]; then
+    script_line="built from a checkout${release:+, the latest release is $release}"
+  elif [ -z "$release" ]; then
+    script_line="$VERSION, the latest release is unknown"; unknown="$unknown, script"
+  elif [ "$release" = "$VERSION" ]; then
+    script_line="$VERSION, up to date"
+  else
+    script_line="$VERSION, $release available: $prog self-update"; newer="$newer, script"
+  fi
+
+  echo
+  if [ -n "$newer" ]; then
+    echo "Updates available: ${newer#, }"
+  elif [ -n "$unknown" ]; then
+    echo "Updates: none found, could not check: ${unknown#, }"
+  else
+    echo "Updates: everything up to date"
+  fi
+  status_row Orca "$orca_line"
+  status_row Image "$image_line"
+  status_row Script "$script_line"
+
+  echo
+  echo "Devices"
   if devices=$(pod exec --user dev orca-pods-server orca-devices 2>/dev/null); then
     printf '%s\n' "$devices" | sed 's/^/  /'
   else
     echo "  unknown, the image is older than this script"
   fi
+  echo
+  status_files
 }
 
 unpair() {
@@ -447,7 +726,7 @@ unpair() {
 
 rename_device() {
   require_running
-  [ -n "${2:-}" ] || { echo "Usage: $prog rename <device id from $prog status> <name>" >&2; exit 1; }
+  [ -n "${2:-}" ] || { echo "Usage: $prog rename-device <device id from $prog status> <name>" >&2; exit 1; }
   pod exec --user dev orca-pods-server orca-devices rename "$1" "$2"
 }
 
@@ -711,6 +990,7 @@ install_server() {
     SECRETS=$DEFAULT_SECRETS
   fi
   [ -d "$SECRETS" ] || { mkdir -p "$SECRETS"; chmod 700 "$SECRETS"; }
+  check_secrets || exit 1
   write_unit
   systemctl --user daemon-reload
   systemctl --user enable "orca-pods-$INSTANCE.service"
@@ -742,7 +1022,30 @@ uninstall_server() {
   rm -f "$UNIT"
   systemctl --user daemon-reload 2>/dev/null || true
   teardown
-  echo "Service removed, data in $STORE kept. Delete it by hand if needed."
+  # Every instance has its own image store, so this removes no image another instance uses.
+  pod rmi -af >/dev/null 2>&1 || echo "WARNING: could not remove the image, it stays in $STORE/podman." >&2
+  echo "Service and image removed."
+  kept_after_uninstall
+}
+
+# What uninstall keeps, so the instance can come back, and how to delete it when it should go.
+# Secrets that another instance uses stay out of the commands.
+kept_after_uninstall() {
+  [ -f "$CONFIG" ] || [ -d "$STORE" ] || [ -d "$SECRETS" ] || return 0
+  echo "Kept for a new install. Delete by hand if instance $INSTANCE should go:"
+  [ ! -f "$CONFIG" ] || echo "  settings  rm \"$CONFIG\""
+  [ ! -d "$STORE" ] || echo "  data      podman unshare rm -rf \"$STORE\""
+  [ -n "$SECRETS" ] && [ -d "$SECRETS" ] || return 0
+  real=$(readlink -m "$SECRETS")
+  users=$(installed_instances | while read -r name config; do
+    other=$(instance_secrets "$config")
+    [ -z "$other" ] || [ "$(readlink -m "$other")" != "$real" ] || printf '%s\n' "$name"
+  done | paste -sd, - | sed 's/,/, /g')
+  if [ -n "$users" ]; then
+    echo "  secrets   $SECRETS is used by $users too, keep it."
+  else
+    echo "  secrets   rm -rf \"$SECRETS\""
+  fi
 }
 
 FAILS=0
@@ -982,34 +1285,53 @@ run_tests() {
 
 usage() {
   cat <<USAGE
-$prog: an isolated Orca server in a rootless Podman container.
+${0##*/}: an isolated Orca server in a rootless Podman container.
+Usage: ${0##*/} [-i NAME] COMMAND
+
+Instances
+  -i, --instance NAME Run COMMAND for instance NAME, set up in
+                      $CONFIG_DIR/NAME.env. Without it: server.
+  create NAME         Create the settings of a new instance with a free port and
+                      its own secrets folder, then install it.
+  instances           List the installed instances: port, state, paired devices,
+                      data and secrets folder.
+  rename-instance OLD NEW
+                      Rename an instance: uninstall, move its data and settings,
+                      install again. Projects, Orca and pairings stay.
 
 Setup
   install             Check requirements, create the settings and the secrets folder,
                       pull the image, install the latest Orca and start the server
                       through its systemd unit, also at boot. Copies the git
                       settings of this host you pick, or keeps the ones it has.
-  uninstall           Stop the server and remove its unit. Projects, Orca, pairings
-                      and the Tailscale login stay in the store.
+  uninstall           Stop the server, remove its unit and its image. Projects, Orca,
+                      pairings and the Tailscale login stay in the store.
   login               Log the server in to Tailscale as orca-pods-$INSTANCE.
 
 Running
   start | stop        Start or stop the server. Start loads the firewall first and
                       refuses to run without it.
-  restart             Stop and start. Picks up a new image and changed settings.
-  status              Whether it runs, Tailscale, Orca versions, paired devices.
+  restart [--yes]     Stop and start. Picks up a new image and changed settings.
+                      Without -i every running instance, after a question.
+  status              Whether it runs, where its settings, data and secrets are,
+                      Tailscale, Orca versions, paired devices.
+                      Without -i every installed instance.
   shell [-- CMD]      A shell as dev in the running server, or run CMD there.
 
 Devices
   pair [--mobile]     Print pairing codes for the local port and Tailscale.
   unpair ID           Revoke a paired device. IDs are in status.
-  rename ID NAME      Name a paired device.
+  rename-device ID NAME
+                      Name a paired device.
 
 Updates
-  update              Pull a new image, update PODS_RUNTIMES and PODS_TOOLS,
+  update [--yes]      Pull a new image, update PODS_RUNTIMES and PODS_TOOLS,
                       then print the steps left, such as restart and orca-update.
-  orca-update [VER]   Switch Orca to the latest or the given version. Terminals
+                      Without -i every instance, after a question.
+  orca-update [--yes] [VER]
+                      Switch Orca to the latest or the given version. Terminals
                       keep running, the previous version stays for a rollback.
+                      Without -i every running instance, after a question.
   self-update         Replace this script with the latest release, only when its
                       signature matches allowed_signers next to the settings.
   version             Version of this script. status tells when a newer release
@@ -1030,12 +1352,260 @@ More      https://github.com/jezeklu/orca-pods#readme
 USAGE
 }
 
+# The first port from 6769 up that no settings file names and nothing listens on.
+free_port() {
+  used=$({
+    for file in "$CONFIG_DIR"/*.env; do
+      [ -f "$file" ] && [ "${file##*/}" != client.env ] || continue
+      instance_port "$file"
+    done
+    installed_instances | while read -r name config; do instance_port "$config"; done
+    ss -Hltn | awk '{ n = split($4, a, ":"); print a[n] }'
+  } | sort -un)
+  port=6769
+  while printf '%s\n' "$used" | grep -qx "$port"; do port=$((port + 1)); done
+  echo "$port"
+}
+
+# Settings for a new instance with its own port and secrets folder, then install runs for it.
+create_instance() { # name
+  name=${1:-}
+  case "$name" in
+    ""|*[!a-z0-9-]*|-*) echo "Usage: $prog create NAME, NAME in lowercase letters, digits and dashes." >&2; exit 1 ;;
+    client|secrets) echo "The instance name $name is taken." >&2; exit 1 ;;
+  esac
+  config="$CONFIG_DIR/$name.env"
+  [ ! -e "$config" ] || { echo "$config already exists. Install it: $prog -i $name install" >&2; exit 1; }
+  store=$(instance_store "$name" "$config")
+  [ ! -e "$store" ] || { echo "$store already exists, it holds the data of an instance $name." >&2; exit 1; }
+  [ ! -e "$UNIT_DIR/orca-pods-$name.service" ] || { echo "Instance $name is installed already." >&2; exit 1; }
+  port=$(free_port)
+  secrets="$DATA_HOME/orca-pods/secrets.d/$name"
+  if [ -d "$secrets" ]; then
+    echo "Using the existing secrets folder $secrets."
+  else
+    mkdir -p "$secrets"
+    chmod 700 "$secrets"
+  fi
+  mkdir -p "$(dirname "$config")"
+  printf 'PODS_INSTANCE="%s"\nPODS_PORT=%s\nPODS_SECRETS_DIR="%s"\n' "$name" "$port" "$secrets" >"$config"
+  echo "Created $config with port $port. If the install stops, run it again: ${0##*/} -i $name install"
+  install_new "$name"
+}
+
+install_new() { # name
+  exec "$(readlink -f "$0")" -i "$1" install
+}
+
+# Uninstall, move the data in place, new settings and a fresh image store, then install.
+# Podman keeps absolute paths in its database, so the image store cannot move along.
+# home, state and machine-id move with the data, so pairings and the Tailscale login stay.
+rename_instance() { # old new
+  old=${1:-} new=${2:-}
+  [ -n "$old" ] && [ -n "$new" ] || { echo "Usage: $prog rename-instance OLD NEW" >&2; exit 1; }
+  case "$new" in
+    *[!a-z0-9-]*|-*) echo "Invalid instance name '$new', use lowercase letters, digits and dashes." >&2; exit 1 ;;
+    client|secrets) echo "The instance name $new is taken." >&2; exit 1 ;;
+  esac
+  [ "$old" != "$new" ] || { echo "The names are the same." >&2; exit 1; }
+  config=$(installed_instances | awk -v n="$old" '$1 == n { sub(/^[^ ]* /, ""); print; exit }')
+  [ -n "$config" ] || { echo "Instance $old is not installed, see: $prog instances" >&2; exit 1; }
+  old_config="$CONFIG_DIR/$old.env" new_config="$CONFIG_DIR/$new.env"
+  [ "$config" = "$old_config" ] || { echo "The settings of $old are in $config, not in $old_config. Rename it by hand." >&2; exit 1; }
+  [ -f "$old_config" ] || { echo "$old_config is missing." >&2; exit 1; }
+  [ ! -e "$new_config" ] || { echo "$new_config already exists." >&2; exit 1; }
+  [ ! -e "$UNIT_DIR/orca-pods-$new.service" ] || { echo "Instance $new is installed already." >&2; exit 1; }
+  old_store=$(instance_store "$old" "$old_config")
+  new_store="$(dirname "$old_store")/$new"
+  [ -d "$old_store" ] || { echo "The data of $old, $old_store, is missing." >&2; exit 1; }
+  [ ! -e "$new_store" ] || { echo "$new_store already exists." >&2; exit 1; }
+  # Only the default folder follows the name. A folder set by hand stays where it is.
+  old_secrets=$(instance_secrets "$old_config") new_secrets=""
+  if [ "$old_secrets" = "$DATA_HOME/orca-pods/secrets.d/$old" ]; then
+    new_secrets="$DATA_HOME/orca-pods/secrets.d/$new"
+    [ ! -e "$new_secrets" ] || { echo "$new_secrets already exists." >&2; exit 1; }
+  fi
+
+  echo "Renaming instance $old to $new."
+  run_for_instance "$old" "$old_config" uninstall || { echo "Uninstalling $old failed, nothing else changed." >&2; exit 1; }
+  if for_instance "$old" "$old_config" instance_running; then
+    echo "Instance $old still runs, nothing else changed. Stop it: $prog -i $old stop" >&2
+    exit 1
+  fi
+  back="Bring $old back as it was: $prog -i $old install"
+  # Within one parent folder a plain rename, the files of the container keep their mapped owners.
+  mv "$old_store" "$new_store" || { echo "Cannot move $old_store. $back" >&2; exit 1; }
+  podman unshare rm -rf "$new_store/podman" "/run/user/$(id -u)/orca-pods-$old" \
+    || echo "WARNING: could not remove the old image store $new_store/podman, the install may fail." >&2
+  if [ -n "$new_secrets" ]; then
+    mv "$old_secrets" "$new_secrets" || { echo "Cannot move $old_secrets, the data is in $new_store already." >&2; exit 1; }
+  fi
+  if ! awk -v name="$new" -v secrets="$new_secrets" '
+    /^PODS_INSTANCE=/ { print "PODS_INSTANCE=\"" name "\""; named = 1; next }
+    /^PODS_SECRETS_DIR=/ && secrets != "" { print "PODS_SECRETS_DIR=\"" secrets "\""; next }
+    { print }
+    END { if (!named) print "PODS_INSTANCE=\"" name "\"" }' "$old_config" >"$new_config"; then
+    echo "Cannot write $new_config, the data is in $new_store already." >&2
+    exit 1
+  fi
+  rm "$old_config"
+  echo "Settings $new_config, data $new_store. Installing $new, the image is pulled again."
+  echo "If the install stops, run it again: ${0##*/} -i $new install"
+  run_for_instance "$new" "$new_config" install || exit 1
+  echo "Tailscale still names the server orca-pods-$old. For the new name: ${0##*/} -i $new login"
+}
+
+list_instances() {
+  rows=$(installed_instances)
+  [ -n "$rows" ] || { echo "No instance installed. Run: $prog install, or: $prog create NAME"; return 0; }
+  printf '%-16s %-6s %-8s %-8s %s\n' NAME PORT STATE DEVICES "STORE  SECRETS"
+  printf '%s\n' "$rows" | while read -r name config; do
+    if [ -f "$config" ]; then
+      for_instance "$name" "$config" instance_row
+    else
+      printf '%-16s %-6s %-8s %-8s %s\n' "$name" - "no settings" - "$config is missing"
+    fi
+  done
+}
+
+instance_row() {
+  state=stopped devices=-
+  if instance_running; then
+    state=running
+    devices="?"
+    if out=$(pod exec --user dev orca-pods-server orca-devices 2>/dev/null); then
+      devices=$(printf '%s\n' "$out" | grep -v -x -e 'No paired devices.' -e '' | wc -l | tr -d ' ')
+    fi
+  fi
+  printf '%-16s %-6s %-8s %-8s %s  %s\n' "$INSTANCE" "$PORT" "$state" "$devices" "$STORE" "${SECRETS:--}"
+}
+
+# Without a choice update, restart and orca-update run for every installed instance, unless the
+# instance server is the only one: then nothing changes.
+all_instances_wanted() {
+  [ -z "$CHOSEN" ] || return 1
+  rows=$(installed_instances)
+  [ -n "$rows" ] && [ "$rows" != "$(printf '%s\n' "$rows" | grep "^$INSTANCE ")" ]
+}
+
+# A command for another instance, in its own run of this script. -i where it works, so its hints
+# can be run as printed.
+run_for_instance() { # name config command...
+  name=$1 config=$2
+  shift 2
+  if [ "$config" = "$CONFIG_DIR/$name.env" ]; then
+    "$(readlink -f "$0")" -i "$name" "$@"
+  else
+    PODS_CONFIG=$config PODS_INSTANCE=$name "$(readlink -f "$0")" "$@"
+  fi
+}
+
+# One instance after the other, a failure does not stop the rest. restart and orca-update skip
+# a stopped instance, update pulls its image for the next start.
+for_all_instances() { # command...
+  rows=$(installed_instances)
+  names=$(printf '%s\n' "$rows" | cut -d' ' -f1 | paste -sd, - | sed 's/,/, /g')
+  if [ "$(printf '%s\n' "$rows" | grep -c .)" -gt 1 ] && [ "$ASSUME_YES" != 1 ]; then
+    if [ ! -t 0 ]; then
+      echo "Several instances: $names. Run $1 for all with --yes, or for one: $prog -i NAME $1" >&2
+      exit 1
+    fi
+    printf 'Run %s for all instances (%s)? [y/N] ' "$1" "$names"
+    read -r answer || answer=""
+    case "$answer" in
+      y|Y|yes) ;;
+      *) echo "Nothing changed."; return 0 ;;
+    esac
+  fi
+  results="" failed=0
+  while read -r name config; do
+    echo "=== $name"
+    if [ "$1" != update ] && ! for_instance "$name" "$config" instance_running </dev/null; then
+      echo "Not running, skipped."
+      results="$results
+SKIP  $name, not running"
+    elif run_for_instance "$name" "$config" "$@" </dev/null; then
+      results="$results
+OK    $name"
+    else
+      results="$results
+FAIL  $name"
+      failed=$((failed + 1))
+    fi
+  done <<ROWS
+$rows
+ROWS
+  printf '%s\n' "$results"
+  if [ "$failed" -eq 0 ]; then echo "RESULT: all OK"; else echo "RESULT: $failed failed"; return 1; fi
+}
+
+# Without a choice the instance is server, but only while it is installed or nothing is: a single
+# instance works as before. Once other instances exist, an uninstalled server with settings or data
+# left behind is no target, and no command creates its store again.
+require_default() { # command
+  [ -z "$CHOSEN" ] || return 0
+  [ ! -f "$UNIT" ] || return 0
+  others=$(installed_instances | cut -d' ' -f1 | paste -sd, - | sed 's/,/, /g')
+  if [ -n "$others" ]; then
+    echo "Instance $INSTANCE is not installed. Installed: $others. Pick one: $prog -i NAME $1" >&2
+    if [ "$1" = install ]; then
+      [ ! -f "$CONFIG" ] || echo "Install $INSTANCE again: $prog -i $INSTANCE install" >&2
+      echo "Or create a new one: $prog create NAME" >&2
+    fi
+    exit 1
+  fi
+  [ ! -f "$CONFIG" ] && [ ! -d "$STORE" ] || return 0
+  [ "$1" != install ] || return 0
+  echo "No instance $INSTANCE yet. Run: $prog install" >&2
+  exit 1
+}
+
+# status without -i: every installed instance, one after the other. Fails when one is not running.
+status_all() {
+  rows=$(installed_instances)
+  bad=0
+  while read -r name config; do
+    # A heading per instance and its report indented below it, so the instances stand apart.
+    echo "=== $name"
+    out=$(run_for_instance "$name" "$config" status </dev/null 2>&1) || bad=1
+    printf '%s\n' "$out" | sed 's/^/  /'
+    echo
+  done <<ROWS
+$rows
+ROWS
+  return "$bad"
+}
+
 main() {
+  # DEPRECATED(rename-device): the name before v0.4.0, too close to rename-instance.
+  if [ "${1:-}" = rename ]; then
+    echo "WARNING: rename is now rename-device." >&2
+    shift
+    set -- rename-device "$@"
+  fi
+  # --yes right after update, restart or orca-update skips the question before all instances.
+  ASSUME_YES=0
+  case "${1:-} ${2:-}" in
+    "update --yes"|"restart --yes"|"orca-update --yes") ASSUME_YES=1; cmd=$1; shift 2; set -- "$cmd" "$@" ;;
+  esac
+  case "${1:-}" in
+    update|restart|orca-update)
+      if all_instances_wanted; then require_user; for_all_instances "$@"; return; fi ;;
+    status)
+      if all_instances_wanted; then require_user; status_all; return; fi ;;
+  esac
   case "${1:-}" in
     ""|help|-h|--help) usage; return ;;
     doctor) doctor_cmd; return ;;
-    packages) packages_cmd "$SERVER_PACKAGES"; return ;;
+    packages|self-update|version|create|instances|rename-instance)
+      [ -z "$SELECTED" ] || { echo "$1 takes no -i, it is not about one instance." >&2; exit 1; } ;;
+    install|uninstall|start|stop|cleanup|restart|status|login|shell|pair|unpair|rename-device|update|orca-update|test)
+      require_default "$1" ;;
   esac
+  [ "${1:-}" != packages ] || { packages_cmd "$SERVER_PACKAGES"; return; }
+  [ "${1:-}" != instances ] || { list_instances; return; }
+  [ "${1:-}" != create ] || { require_user; create_instance "${2:-}"; return; }
+  [ "${1:-}" != rename-instance ] || { require_user; rename_instance "${2:-}" "${3:-}"; return; }
   require_user
   prepare_store
   case "${1:-}" in
@@ -1049,7 +1619,7 @@ main() {
     shell) shift; server_shell "$@" ;;
     pair) shift; pairing "$@" ;;
     unpair) shift; unpair "$@" ;;
-    rename) shift; rename_device "$@" ;;
+    rename-device) shift; rename_device "$@" ;;
     update) update_all ;;
     orca-update) shift; orca_update "$@" ;;
     self-update) self_update ;;
