@@ -180,6 +180,16 @@ for addr in 10.0.0.5 10.89.1.1 172.16.0.1 192.168.1.21 100.64.0.1 1.1.1.1; do
 done
 ok "allow: refusal names the target" "$(allow_run '' "check_allowed 'x.internal.example 127.0.0.1 443'" 2>&1)" \
   "PODS_ALLOW: x.internal.example:443 is 127.0.0.1, the host, a local address or the container network, which stays closed."
+# pair names the missing Orca instead of waiting for a code that never comes.
+ok "pair: no Orca installed" "$(PODS_SOURCED=1 sh -c '. ./op-server.sh; require_running() { :; }
+  pod() { case "$*" in *" test -x "*) return 1 ;; *) echo "pod $*" ;; esac; }; pairing' 2>&1; echo "rc=$?")" \
+  "Orca is not installed in the server yet. Install it: sh orca-update
+rc=1"
+case "$(PODS_SOURCED=1 sh -c '. ./op-server.sh; require_running() { :; }; root_exec() { return 1; }
+  pod() { case "$*" in *" test -x "*) return 0 ;; *) echo "pod $*" ;; esac; }; pairing' 2>/dev/null)" in
+  "pod exec --user dev orca-pods-server orca-pair ws://127.0.0.1:6769") r=ok ;; *) r=bad ;; esac
+ok "pair: Orca installed, codes requested" "$r" ok
+
 # doctor compares a fresh lookup with the firewall of the running server, status shows what it has.
 mkdir -p "$tmp/store/server"
 printf 'git.internal.example 10.0.0.9 443\n' >"$tmp/store/server/allow"

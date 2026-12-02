@@ -927,6 +927,11 @@ tailscale_login() {
 
 pairing() {
   require_running
+  # start alone installs no Orca, install and orca-update do. orca-pair would wait for it in silence.
+  if ! pod exec --user dev orca-pods-server test -x /home/dev/.local/share/orca-server/current/AppRun; then
+    echo "Orca is not installed in the server yet. Install it: $prog orca-update" >&2
+    exit 1
+  fi
   ip=$(root_exec tailscale ip -4 2>/dev/null || true)
   mobile=""
   [ "${1:-}" != --mobile ] || mobile=--mobile
