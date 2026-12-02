@@ -123,8 +123,9 @@ for shell in "bash -lc" "bash -ic"; do
     "$HOME/.local/state/orca-pods/ca-bundle.crt $HOME/.local/state/orca-pods/ca-bundle.crt $HOME/.local/state/orca-pods/ca-bundle.crt" ] \
     || fail "CA variables in $shell"
 done
-serve=$(pgrep -u dev -o -f orca-serve)
-tr '\0' '\n' <"/proc/$serve/environ" | grep -q '^EXAMPLE_TOKEN=' || fail "orca-serve lacks the variables"
+# /proc/PID/environ holds what a process started with, so the running Orca shows what orca-serve exported.
+orca=$(pgrep -u dev -o -x orca-ide)
+tr '\0' '\n' <"/proc/$orca/environ" | grep -q '^EXAMPLE_TOKEN=' || fail "Orca lacks the variables"
 pass "secrets: HTTPS rewrite of other hosts and variables in every shell and in Orca"
 bundle=$HOME/.local/state/orca-pods/ca-bundle.crt
 [ "$(grep -c 'BEGIN CERTIFICATE' "$bundle")" = $(($(grep -c 'BEGIN CERTIFICATE' /etc/ssl/certs/ca-certificates.crt) + 1)) ] \

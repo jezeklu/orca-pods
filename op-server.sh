@@ -707,7 +707,10 @@ start_server() {
   trap - HUP INT TERM
   [ "$CONTAINERS" != 1 ] || check_proc "$STORE/proc-warning" || { teardown; exit 1; }
   # Before Orca, whose processes take the bundle from the environment. orca-ca names the bad file.
-  if ! pod exec --user dev orca-pods-server orca-ca; then
+  # An image older than this script has no orca-ca, PODS_PULL=0 or an offline start keep such one.
+  if ! pod exec --user dev orca-pods-server sh -c 'command -v orca-ca >/dev/null'; then
+    echo "WARNING: the image has no orca-ca, certificate authorities in $SECRETS/ca are not used. Update the image: $prog update" >&2
+  elif ! pod exec --user dev orca-pods-server orca-ca; then
     echo "A file in $SECRETS/ca is no certificate, the server will not start." >&2
     teardown
     exit 1
