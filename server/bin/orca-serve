@@ -9,6 +9,8 @@ mkdir -p "$RUN"
 chmod 700 "$RUN"
 Xvfb :99 -screen 0 1280x1024x24 -nolisten tcp &
 export DISPLAY=:99
+# Orca and what it starts outside a shell get what the shells get.
+. /usr/local/lib/orca-pods/secrets-env.sh
 
 serve() {
   dbus-run-session -- "$APP/current/AppRun" --no-sandbox serve --port 6768 --pairing-address 127.0.0.1 "$@"

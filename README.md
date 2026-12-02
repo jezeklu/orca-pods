@@ -92,7 +92,7 @@ This is the whole interface between the host and each container. Nothing else fr
 |---|---|---|
 | `/home/dev` | `~/.local/share/orca-pods/<instance>/home`: projects, agent logins, Orca, skills, runtimes | Read-write, belongs to the container only |
 | `/state` | `~/.local/share/orca-pods/<instance>/state`: Tailscale state | Read-write, belongs to the container only |
-| `/secrets` | `$PODS_SECRETS_DIR`: GitHub tokens | Read-only, `noexec,nosuid,nodev` |
+| `/secrets` | `$PODS_SECRETS_DIR`: tokens for GitHub and other git hosts, variables and certificate authorities for internal services | Read-only, `noexec,nosuid,nodev` |
 | `/etc/machine-id`, `/var/lib/dbus/machine-id` | `~/.local/share/orca-pods/<instance>/machine-id`, a random id the script creates | Read-only |
 | `/dev/net/tun` | The TUN device, for Tailscale | Device |
 | Port 6768 | Published only on `127.0.0.1:6769` of the host | Network |
@@ -232,7 +232,7 @@ Without the file, `install` creates it with `PODS_SECRETS_DIR` only. Later chang
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `PODS_SECRETS_DIR` | `~/.local/share/orca-pods/secrets.d/<instance>` | The only host folder you choose for the container, mounted read-only at `/secrets`. It holds the [GitHub tokens](#git-and-github). It must be an absolute path on a local file system with ACL support, not your home directory or above it, not inside `.ssh`, without `:` or `,`, and must not overlap the data of an instance or the secrets of another instance. `install` creates it and grants the container user read access. |
+| `PODS_SECRETS_DIR` | `~/.local/share/orca-pods/secrets.d/<instance>` | The only host folder you choose for the container, mounted read-only at `/secrets`. It holds the [GitHub tokens](#git-and-github) and what [internal services](#internal-services) need. It must be an absolute path on a local file system with ACL support, not your home directory or above it, not inside `.ssh`, without `:` or `,`, and must not overlap the data of an instance or the secrets of another instance. `install` creates it and grants the container user read access. |
 | `PODS_TOOLS` | empty | Optional tools installed into the container home at start, space-separated. Off by default. Supported: `agy` (Antigravity CLI) and `openspec` (OpenSpec CLI), see [Coding agents](#coding-agents). |
 | `PODS_RUNTIMES` | empty | Runtimes next to the image Node, installed by mise at start, for example `node@24 python@3.13`. See [Node and other runtimes](#node-and-other-runtimes). |
 | `PODS_PORT` | `6769` | Port on `127.0.0.1` for a local Orca. |
@@ -361,6 +361,8 @@ nano "$PODS_SECRETS_DIR/github/<owner>.token"
 
 A renewed token goes into the same file, no restart needed.
 
+**Other git hosts.** A GitLab or another git server gets one token per host in `$PODS_SECRETS_DIR/git/<host>.token`, the host in lowercase as in the URL, with `:<port>` when the URL has one, for example `git/git.internal.example.token`. Git sends it with the user name `oauth2`, which GitLab expects for access tokens. Another name goes into `git/<host>.user`. SSH remotes of each such host are rewritten to HTTPS too, submodules included, through `GIT_CONFIG_COUNT` and `GIT_CONFIG_KEY_n` in the environment of every shell, so leave these variables to the server. Hosts with a port keep their remote URL. A new host takes effect in the next shell, `github.com` in `git/` is ignored. For a GitLab project access token, the scopes `read_repository` and `write_repository` cover git, `read_api` adds `glab` read access. Leave out `api`, which reaches CI/CD variables and settings.
+
 ### Node and other runtimes
 
 The server image is made for Node.js projects. It ships the current Node release in `/opt/node` with npm and pnpm, the system libraries for Playwright's Chromium, and build tools for native modules (`gcc`, `make`, `python3`). Other languages are not in the image, mise installs them into the home directory. The locale is `C.UTF-8`, the only one in the image, so set no other `LANG` or `LC_*` value.
@@ -385,6 +387,17 @@ At every start `op-server` looks up each name on the host, with the resolver of 
 - Addresses are taken at start. When a VPN connects later or hands out other addresses, run `op-server restart`. A name that does not resolve at start stays blocked and the server starts anyway, so a VPN that is not up at boot does not stop the server. `status` lists the targets and their addresses, `doctor` warns when a name now resolves to another address or not at all.
 - An address of the host itself, a loopback, link-local or multicast address and the container network are refused, the server does not start with them.
 - IPv6 stays blocked as a whole. Other protocols than TCP are not opened.
+
+**Tokens as variables.** Each file `$PODS_SECRETS_DIR/env/<NAME>` becomes the variable `NAME` in every shell of the container and in Orca, read when the shell starts, so a new or renewed value needs no restart. Tools that read a token from the environment then find it without the token lying in a project, for example a private npm registry in `~/.npmrc` of the container:
+
+```ini
+@example-org:registry=https://git.internal.example/api/v4/groups/42/-/packages/npm/
+//git.internal.example/api/v4/groups/42/-/packages/npm/:_authToken=${EXAMPLE_NPM_TOKEN}
+```
+
+Names are uppercase letters, digits and `_`. Names the server sets itself or that change how programs start are skipped, such as `PATH`, `LD_*`, `NODE_OPTIONS`, `GIT_*`, `SSL_*`, `XDG_*` and `PODS_*`.
+
+**Own certificate authorities.** Internal services often have certificates of a company CA. Put it into `$PODS_SECRETS_DIR/ca/` as a PEM file, `*.pem` or `*.crt`. At start the server bundles these with the CAs of the system in `~/.local/state/orca-pods/ca-bundle.crt` and points `SSL_CERT_FILE`, `GIT_SSL_CAINFO`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE` and `NODE_EXTRA_CA_CERTS` at it, which covers git, curl, Node, npm, pnpm, Python and Go tools. A changed CA needs `op-server restart`, a file that is no certificate stops the start. Chromium and Playwright keep their own certificate store, and images built inside the server do not get the CA.
 
 ### Containers inside the server
 
@@ -498,7 +511,7 @@ The private key stays on the maintainer's machine. CI builds a release but canno
 - Nested containers are no boundary against an agent: `dev` can start them privileged. The boundary is the server container, see [Containers inside the server](#containers-inside-the-server).
 - The port for a local Orca listens only on `127.0.0.1` and requires a pairing code. The ports of `PODS_PUBLISH` also listen only there, but ask for nothing: what runs behind them decides.
 - Projects in the container see each other. An agent can change anything in `/home/dev`, including Orca, but nothing outside the container.
-- An agent can read the secrets in `/secrets` and send them out over HTTPS. Put there only what agents need.
+- An agent can read the secrets in `/secrets` and send them out over HTTPS, the variables from `/secrets/env` too. Put there only what agents need, with the narrowest scopes the services offer.
 - Instances are kept apart by what is mounted, not by file permissions: the container user maps to the same host UID in every instance, so the read ACL on a secrets folder holds for all of them. Only its own folder is mounted into an instance.
 - An agent can read and change the git settings copied at install. Copy only what you would show it.
 - The disk is not encrypted, the server has to boot without a password.

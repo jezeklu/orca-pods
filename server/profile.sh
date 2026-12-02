@@ -6,3 +6,4 @@ for dir in /opt/node/bin /home/dev/.local/share/mise/shims /home/dev/.local/bin;
   case ":$PATH:" in *":$dir:"*) ;; *) PATH="$dir:$PATH" ;; esac
 done
 export PATH
+. /usr/local/lib/orca-pods/secrets-env.sh

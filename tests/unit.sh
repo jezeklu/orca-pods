@@ -1150,7 +1150,7 @@ done
 ok "spdx: header in every script" "$spdx_missing" ""
 
 if command -v shellcheck >/dev/null; then
-  shellcheck -x -S warning -e SC1091,SC2034 op-client.sh op-server.sh dev.sh build.sh test.sh sign-release.sh lib/common.sh tests/*.sh server/bin/[a-z]* image/bin/[a-z]*
+  shellcheck -x -S warning -e SC1091,SC2034 op-client.sh op-server.sh dev.sh build.sh test.sh sign-release.sh lib/common.sh tests/*.sh server/bin/[a-z]* server/lib/*.sh image/bin/[a-z]*
   ok "shellcheck" $? 0
 else
   echo "SKIP  shellcheck not installed"

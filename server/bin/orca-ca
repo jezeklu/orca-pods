@@ -1,0 +1,30 @@
+#!/bin/sh
+# Bundles the certificate authorities in /secrets/ca (*.pem, *.crt) with those of the system, for
+# internal services with certificates of their own CA. The root file system is read-only, so the
+# bundle goes into the home and secrets-env.sh points the TLS variables at it. Runs as dev at every
+# start, because root of the container may not read /secrets. A file that is no certificate fails,
+# TLS to the internal services would otherwise break without a word.
+set -eu
+dir=/home/dev/.local/state/orca-pods
+bundle=$dir/ca-bundle.crt
+found=""
+for file in /secrets/ca/*.pem /secrets/ca/*.crt; do
+  [ -f "$file" ] && found=1
+done
+if [ -z "$found" ]; then
+  rm -f "$bundle"
+  exit 0
+fi
+mkdir -p "$dir"
+cat /etc/ssl/certs/ca-certificates.crt >"$bundle.new"
+for file in /secrets/ca/*.pem /secrets/ca/*.crt; do
+  [ -f "$file" ] || continue
+  if ! openssl x509 -in "$file" -noout 2>/dev/null; then
+    echo "$file is not a PEM certificate." >&2
+    rm -f "$bundle.new" "$bundle"
+    exit 1
+  fi
+  printf '\n' >>"$bundle.new"
+  cat "$file" >>"$bundle.new"
+done
+mv "$bundle.new" "$bundle"

@@ -38,7 +38,7 @@ pod run --rm --read-only --security-opt label=disable orca-pods sh -ec '
   test "$(getent passwd dev | cut -d: -f7)" = /bin/bash || { echo "FAIL  login shell of dev"; exit 1; }
   test -r /usr/share/bash-completion/bash_completion || { echo "FAIL  bash-completion missing"; exit 1; }
   for tool in git gh mc vim htop curl jq rg gcc make python3 uv mise node npm pnpm docker-compose claude codex opencode \
-    Xvfb xauth dbus-launch ps tailscale tailscaled orca-update orca-restart orca-pair orca-devices orca-runtimes orca-skills orca-release git-credential-pods; do
+    Xvfb xauth dbus-launch ps tailscale tailscaled orca-update orca-restart orca-pair orca-devices orca-runtimes orca-skills orca-release orca-ca git-credential-pods; do
     command -v "$tool" >/dev/null || { echo "FAIL  missing $tool"; exit 1; }
   done
   node --version; pnpm --version; uv --version; mise --version; docker-compose version
@@ -83,6 +83,16 @@ mkdir -p "$sec/github"
 printf 'token-user\n' >"$sec/github/example-user.token"
 printf 'token-org\n' >"$sec/github/example-org.token"
 printf 'token-default\n' >"$sec/github/default.token"
+# Another git host, one with its own user name and port, variables and an own CA.
+mkdir -p "$sec/git" "$sec/env" "$sec/ca"
+printf 'token-internal\n' >"$sec/git/git.internal.example.token"
+printf 'token-port\n' >"$sec/git/git.internal.example:8443.token"
+printf 'example-user\n' >"$sec/git/git.internal.example:8443.user"
+printf 'token-env\n' >"$sec/env/EXAMPLE_TOKEN"
+printf '/nowhere\n' >"$sec/env/PATH"
+printf 'x\n' >"$sec/env/lower_case"
+pod run --rm --network none --security-opt label=disable orca-pods sh -c \
+  'openssl req -x509 -newkey rsa:2048 -nodes -keyout /dev/null -subj /CN=example-ca -days 2 2>/dev/null' >"$sec/ca/example.pem"
 # The secrets of another instance next to them: only the own folder is mounted.
 other=$PWD/.local/server-test-secrets-other
 mkdir -p "$other/github"
@@ -178,6 +188,11 @@ if PODS_SOURCED=1 sh -c '. ./op-server.sh; firewall_rules() { echo broken; }; pr
 fi
 if pod container exists orca-pods-server; then echo "FAIL  the container was created"; exit 1; fi
 echo "OK    no container with a broken firewall"
+printf 'not a certificate\n' >"$sec/ca/broken.pem"
+if ./op-server.sh start >/dev/null 2>&1; then echo "FAIL  the server started with a broken CA file"; exit 1; fi
+rm -f "$sec/ca/broken.pem"
+if pod container exists orca-pods-server; then echo "FAIL  the container stayed after a broken CA file"; exit 1; fi
+echo "OK    no server with a broken CA file"
 
 if [ "${PODS_CONTAINERS:-}" = 1 ]; then
   echo "--- nested mode refuses setuid files"

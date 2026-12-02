@@ -94,6 +94,12 @@ cred() { printf 'protocol=https\nhost=%s\npath=%s\n\n' "$1" "$2" | git-credentia
 [ -z "$(cred example.com example-user/x.git)" ] || fail "another host got a token"
 [ -z "$(cred github.com ../etc/x)" ] || fail "path escape"
 pass "git picks the token by owner"
+[ "$(cred git.internal.example group/app.git | tr '\n' ' ')" = "username=oauth2 password=token-internal " ] || fail "token of another host"
+[ "$(cred GIT.internal.example group/app.git | sed -n 's/^password=//p')" = token-internal ] || fail "host name in capitals"
+[ "$(cred git.internal.example:8443 group/app.git | tr '\n' ' ')" = "username=example-user password=token-port " ] || fail "host with a port and its own user"
+[ -z "$(cred other.internal.example group/app.git)" ] || fail "a host without a token got one"
+[ -z "$(cred ../github/example-user group/app.git)" ] || fail "host escape"
+pass "git picks the token of another host"
 [ "$(git config --system credential.useHttpPath)" = true ] || fail "useHttpPath"
 [ "$(git config commit.gpgsign)" = false ] || fail "gpgsign"
 [ "$(git config --get url.https://github.com/.insteadOf | head -n 1)" != "" ] || fail "insteadOf"
@@ -106,6 +112,25 @@ pass "gitconfig"
 [ -z "$(git config --global --get-all credential.helper)" ] || fail "a credential helper of the host"
 [ "$(git config --get-all credential.helper | tail -n 1)" = /usr/local/bin/git-credential-pods ] || fail "credential helper"
 git config --get-all url.https://github.com/.insteadOf | grep -qx 'git@github.com:' || fail "HTTPS rewrite"
+for shell in "bash -lc" "bash -ic"; do
+  rewrite=$($shell 'git config --get-all url.https://git.internal.example/.insteadOf' 2>/dev/null | tr '\n' ' ')
+  [ "$rewrite" = "git@git.internal.example: ssh://git@git.internal.example/ " ] || fail "HTTPS rewrite of another host in $shell: $rewrite"
+  # Compared, never printed.
+  [ "$($shell 'printf %s "${EXAMPLE_TOKEN:-}"' 2>/dev/null)" = token-env ] || fail "variable from /secrets/env in $shell"
+  [ -z "$($shell 'printf %s "${lower_case:-}"' 2>/dev/null)" ] || fail "a lowercase name was exported in $shell"
+  case ":$($shell 'printf %s "$PATH"' 2>/dev/null):" in *:/nowhere:*) fail "/secrets/env changed PATH in $shell" ;; esac
+  [ "$($shell 'printf %s "$SSL_CERT_FILE $NODE_EXTRA_CA_CERTS $GIT_SSL_CAINFO"' 2>/dev/null)" = \
+    "$HOME/.local/state/orca-pods/ca-bundle.crt $HOME/.local/state/orca-pods/ca-bundle.crt $HOME/.local/state/orca-pods/ca-bundle.crt" ] \
+    || fail "CA variables in $shell"
+done
+serve=$(pgrep -u dev -o -f orca-serve)
+tr '\0' '\n' <"/proc/$serve/environ" | grep -q '^EXAMPLE_TOKEN=' || fail "orca-serve lacks the variables"
+pass "secrets: HTTPS rewrite of other hosts and variables in every shell and in Orca"
+bundle=$HOME/.local/state/orca-pods/ca-bundle.crt
+[ "$(grep -c 'BEGIN CERTIFICATE' "$bundle")" = $(($(grep -c 'BEGIN CERTIFICATE' /etc/ssl/certs/ca-certificates.crt) + 1)) ] \
+  || fail "the bundle holds the system CAs and the own one"
+openssl verify -CAfile "$bundle" /secrets/ca/example.pem >/dev/null || fail "the own CA in the bundle"
+pass "own CA bundled with the system ones"
 [ -z "$(git config --global --get-all url.git@github.com:.insteadOf)" ] || fail "the SSH rewrite of the host"
 git commit -q --allow-empty -m "identity from the host" && [ "$(git log -1 --format=%an)" = "Example User" ] \
   || fail "commit with the copied identity"

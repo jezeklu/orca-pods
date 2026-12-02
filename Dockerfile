@@ -62,6 +62,7 @@ RUN curl -fsSLo /usr/share/keyrings/githubcli-archive-keyring.gpg \
     # DEPRECATED(host-gitconfig): scripts before v0.4.0 mount ~/.gitconfig of the host here, see DEPRECATED.md.
     && mkdir -p /etc/orca-pods && touch /etc/orca-pods/host.gitconfig \
     && echo 'eval "$(mise activate bash)"' >> /etc/bash.bashrc \
+    && echo '. /usr/local/lib/orca-pods/secrets-env.sh' >> /etc/bash.bashrc \
     # Containers inside the server run without no-new-privileges, so no file may be setuid or setgid.
     # newuidmap and newgidmap get file capabilities instead.
     && find / -xdev -type f -perm /6000 -exec chmod ug-s {} + \
@@ -69,6 +70,7 @@ RUN curl -fsSLo /usr/share/keyrings/githubcli-archive-keyring.gpg \
 COPY server/bin/ /usr/local/bin/
 COPY server/gitconfig /etc/gitconfig
 COPY server/profile.sh /etc/profile.d/orca-pods.sh
+COPY server/lib/secrets-env.sh /usr/local/lib/orca-pods/secrets-env.sh
 COPY server/mise.toml /etc/mise/config.toml
 COPY server/containers.conf /etc/containers/containers.conf
 COPY server/registries.conf /etc/containers/registries.conf.d/50-orca-pods.conf

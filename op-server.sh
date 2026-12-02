@@ -706,6 +706,12 @@ start_server() {
     -v "$SECRETS:/secrets:ro,noexec,nosuid,nodev"
   trap - HUP INT TERM
   [ "$CONTAINERS" != 1 ] || check_proc "$STORE/proc-warning" || { teardown; exit 1; }
+  # Before Orca, whose processes take the bundle from the environment. orca-ca names the bad file.
+  if ! pod exec --user dev orca-pods-server orca-ca; then
+    echo "A file in $SECRETS/ca is no certificate, the server will not start." >&2
+    teardown
+    exit 1
+  fi
   pod exec -d --user dev orca-pods-server orca-serve >/dev/null
   [ "$CONTAINERS" != 1 ] || pod exec -d --user dev orca-pods-server orca-containers >/dev/null
   # Offline start must not fail on this, runtimes for projects are not needed to reach the server.
@@ -1389,7 +1395,7 @@ run_tests() {
   inside "read-only root" '! touch /usr/x && ! touch /etc/x'
   inside "host home not visible" "test ! -e '$HOME' || test '$HOME' = /home/dev"
   inside "no other host data mounted" '! grep -E " /(mnt|media|host)" /proc/mounts'
-  inside "orca-pods files in the image" 'command -v orca-update orca-restart orca-pair git-credential-pods gh'
+  inside "orca-pods files in the image" 'command -v orca-update orca-restart orca-pair orca-ca git-credential-pods gh && test -r /usr/local/lib/orca-pods/secrets-env.sh'
   tailscale_state >/dev/null || true
   inside "programs in ~/.local/bin run for dev" 'test -s /tmp/planted-30100'
   ran=$(pod exec --user dev orca-pods-server /bin/cat /tmp/planted-0 2>/dev/null | sort -u | tr '\n' ' ')
