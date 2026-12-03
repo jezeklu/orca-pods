@@ -1,8 +1,8 @@
 # orca-pods
 
 [![release](https://github.com/jezeklu/orca-pods/actions/workflows/release.yml/badge.svg)](https://github.com/jezeklu/orca-pods/actions/workflows/release.yml)
-[![client image](https://img.shields.io/docker/image-size/jezeklu/orca-pods/latest?label=client%20image)](https://hub.docker.com/r/jezeklu/orca-pods/tags?name=latest)
-[![server image](https://img.shields.io/docker/image-size/jezeklu/orca-pods/server?label=server%20image)](https://hub.docker.com/r/jezeklu/orca-pods/tags?name=server)
+[![client image](https://img.shields.io/docker/image-size/jezeklu/orca-pods/client-latest?label=client%20image)](https://hub.docker.com/r/jezeklu/orca-pods/tags?name=client-latest)
+[![server image](https://img.shields.io/docker/image-size/jezeklu/orca-pods/server-latest?label=server%20image)](https://hub.docker.com/r/jezeklu/orca-pods/tags?name=server-latest)
 [![Podman](https://img.shields.io/badge/podman-rootless%2C%205.0%2B-892CA0?logo=podman&logoColor=white)](https://podman.io)
 [![Tailscale](https://img.shields.io/badge/network-Tailscale-242424?logo=tailscale&logoColor=white)](https://tailscale.com)
 [![Linux](https://img.shields.io/badge/platform-Linux-FCC624?logo=linux&logoColor=black)](#requirements)
@@ -275,7 +275,7 @@ Without the file, `install` creates it with `PODS_SECRETS_DIR` only. Later chang
 | `PODS_MEMORY` | `10g` | Memory limit of the container. |
 | `PODS_ALLOW` | empty | Internal services the container may reach in the LAN or the VPN, space-separated `name:port` or `address:port`, for example `git.internal.example:443`. Each entry opens the firewall for exactly that pair. See [Internal services](#internal-services). |
 | `PODS_CONTAINERS` | empty | `1` runs rootless Podman and a Docker API inside the server. Needs more subordinate IDs on the host, see [Containers inside the server](#containers-inside-the-server). |
-| `PODS_IMAGE` | `docker.io/jezeklu/orca-pods:server` | Image to run, for forks. |
+| `PODS_IMAGE` | `docker.io/jezeklu/orca-pods:server-latest` | Image to run, for forks. |
 | `PODS_PULL` | `1` | `0` starts with the local image without pulling a new one. |
 | `PODS_STORE` | `~/.local/share/orca-pods` | Where instance data lives, one subfolder per instance. |
 
@@ -607,7 +607,7 @@ One version covers both roles and both images. `.github/workflows/release.yml` d
 | The release is published | Both images are built from its tag and pushed. |
 | Every Monday | Both images are rebuilt from the latest published release and pushed, which picks up Debian security updates. No new release, nothing to sign. |
 
-The images go to Docker Hub as `client`, `client-X.Y.Z` and `client-YYYYMMDD`, and the same with `server`. `latest` is another name for `client`.
+The images go to Docker Hub as `client-latest`, `client-X.Y.Z` and `client-YYYYMMDD`, and the same with `server`. Every push moves `client-latest` and `client-X.Y.Z` to the new build, `client-YYYYMMDD` keeps the build of that day.
 
 Images are not signed, they only ever run inside the container. A tag alone publishes nothing, but anyone who can publish a release in the repository can publish images, so restrict who can create `v*` tags and releases. Set these repository secrets:
 
