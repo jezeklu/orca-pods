@@ -832,6 +832,17 @@ allow_doctor() {
   done
 }
 
+secrets_help() {
+  cat <<HELP
+The server reads secrets from $SECRETS, one value per file:
+  github/<owner>.token  a GitHub token per user or organization
+  git/<host>.token      a token per other git host, such as GitLab
+  env/<NAME>            a value for the variable NAME in every shell
+  ca/<name>.pem         a certificate authority of internal services
+See "The secrets folder" in the README.
+HELP
+}
+
 # How many secrets of each kind the folder holds, names and values stay out. Empty when the folder
 # cannot be read.
 secrets_summary() {
@@ -1199,9 +1210,13 @@ install_server() {
   [ -d "$SECRETS" ] || { mkdir -p "$SECRETS"; chmod 700 "$SECRETS"; }
   check_secrets || exit 1
   # Empty folders for each kind of secret, so the folder shows where each goes. See the README.
+  created=""
   for kind in github git env ca; do
-    [ -e "$SECRETS/$kind" ] || mkdir "$SECRETS/$kind"
+    [ ! -e "$SECRETS/$kind" ] || continue
+    mkdir "$SECRETS/$kind"
+    created=1
   done
+  [ -z "$created" ] || secrets_help
   write_unit
   systemctl --user daemon-reload
   systemctl --user enable "orca-pods-$INSTANCE.service"

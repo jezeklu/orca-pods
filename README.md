@@ -244,7 +244,7 @@ Without the file, `install` creates it with `PODS_SECRETS_DIR` only. Later chang
 | `PODS_PULL` | `1` | `0` starts with the local image without pulling a new one. |
 | `PODS_STORE` | `~/.local/share/orca-pods` | Where instance data lives, one subfolder per instance. |
 
-**The secrets folder.** The server reads only these folders in `PODS_SECRETS_DIR`, under fixed names. `install` creates them empty, and `status` counts what each holds:
+**The secrets folder.** The server reads only these folders in `PODS_SECRETS_DIR`, under fixed names. `install`, and so `create`, creates them empty and says what goes in, and `status` counts what each holds:
 
 | Folder | What goes in | Takes effect | See |
 |---|---|---|---|

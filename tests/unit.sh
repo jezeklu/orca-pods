@@ -985,9 +985,15 @@ mkdir -p "$tmp/sec3/git"; : >"$tmp/sec3/git/kept.token"
 printf 'PODS_SECRETS_DIR="%s"\n' "$tmp/sec3" >"$tmp/sec3.env"
 PODS_SOURCED=1 PODS_CONFIG=$tmp/sec3.env sh -c '. ./op-server.sh; set +e
   server_doctor() { :; }; write_unit() { :; }; systemctl() { :; }; pod() { :; }; git_setup() { :; }
-  loginctl() { :; }; install_next() { :; }; install_server' >/dev/null 2>&1
+  loginctl() { :; }; install_next() { :; }; install_server' >"$tmp/sec3.out" 2>&1
 ok "install: a folder for each kind of secret" "$(ls "$tmp/sec3" | tr '\n' ' ')$(ls "$tmp/sec3/git")" "ca env git github kept.token"
-rm -rf "$tmp/sec3" "$tmp/sec3.env"
+case "$(cat "$tmp/sec3.out")" in *"The server reads secrets from $tmp/sec3, one value per file:"*"git/<host>.token"*) r=ok ;; *) r=bad ;; esac
+ok "install: says what goes into the new folders" "$r" ok
+PODS_SOURCED=1 PODS_CONFIG=$tmp/sec3.env sh -c '. ./op-server.sh; set +e
+  server_doctor() { :; }; write_unit() { :; }; systemctl() { :; }; pod() { :; }; git_setup() { :; }
+  loginctl() { :; }; install_next() { :; }; install_server' >"$tmp/sec3.out" 2>&1
+ok "install again: no help when the folders exist" "$(grep -c 'The server reads secrets' "$tmp/sec3.out")" 0
+rm -rf "$tmp/sec3" "$tmp/sec3.env" "$tmp/sec3.out"
 ok "status: what the secrets folder holds, by kind" "$(stat_of "$tmp/st" "$tmp/sec2" | tail -n 1)" \
   "  Secrets   $tmp/sec2 (github 2, git 1, env 1, ca 2)"
 rm -rf "$tmp/sec2"
