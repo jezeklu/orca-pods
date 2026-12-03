@@ -9,7 +9,7 @@ on:
   release:
     types: [published]
   schedule:
-    - cron: "17 4 * * 1"
+    - cron: "17 2 * * 1" # 03:17 CET, 04:17 CEST, done before 06:00 despite queue delays
   workflow_dispatch:
 
 permissions:
