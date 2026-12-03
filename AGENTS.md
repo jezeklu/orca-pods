@@ -57,3 +57,12 @@ Tests download images and Orca releases. Run only code you have reviewed, and ne
 [Conventional Commits](https://www.conventionalcommits.org/) as described in [CONTRIBUTING.md](CONTRIBUTING.md), for example `fix(server): retry the restart right after start`. Do not commit, push, tag or publish releases unless the maintainer asks.
 
 Never commit to `main`. Each change gets its own branch from the current `main` before the first commit, named after its type, for example `feat/help` or `fix/server-unit`. It reaches `main` only through a pull request, after the tests pass and the maintainer approves the merge. If you find yourself on `main` with uncommitted changes, move them to a new branch first.
+
+## Pull requests
+
+`gh pr create --body` skips the template, so start the description from [.github/pull_request_template.md](.github/pull_request_template.md) and keep its headings and the CLA text as they are.
+
+- The title follows the commit rules: the squash merge turns it into the commit on `main`.
+- Under "What and why", say what changes and why, then list the tests that ran and the ones that did not, with the reason.
+- Name every security invariant the change touches, or say that none is touched.
+- Never tick the CLA box. Agreeing to the CLA is a decision of the person who contributes, leave it to them.
