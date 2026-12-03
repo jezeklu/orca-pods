@@ -25,6 +25,7 @@ Everything in the repository is in English: code, comments, script output, docum
 - Keep scripts short and readable. A comment says why, not what.
 - User-facing messages are short English sentences. Test output uses the existing prefixes `OK    `, `FAIL  `, `SKIP  `, `WARNING:` and `RESULT:`.
 - Keep the README in sync with behavior changes. It is the only user documentation.
+- New scripts start with the SPDX header, see [CONTRIBUTING.md](CONTRIBUTING.md#license-and-cla).
 
 ## Security invariants
 

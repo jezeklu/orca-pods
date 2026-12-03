@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lukáš Ježek <https://github.com/jezeklu>
 # Development: the same run as op-client.sh, with an image built locally in .local/.
 #
 #   ./dev.sh                  start Orca with the local image

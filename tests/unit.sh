@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lukáš Ježek <https://github.com/jezeklu>
 # Fast tests without Podman or network. Also run inside a container.
 set -u
 cd "$(dirname "$(readlink -f "$0")")/.."
@@ -1057,6 +1059,15 @@ for role in server client; do
   # As root, the refusal to run with sudo comes first.
   [ "$(id -u)" -eq 0 ] || ok "op-$role unknown command message" "$err" "Unknown command: no-such-command. Run: op-$role.sh help"
 done
+
+# Every script we own carries the SPDX header. The list comes from git, so a new script cannot slip past.
+spdx_files=$(git ls-files '*.sh' 'image/bin/*' 'server/bin/*' Dockerfile)
+spdx_missing=""
+[ -n "$spdx_files" ] || spdx_missing="no files from git ls-files"
+for f in $spdx_files; do
+  grep -qx '# SPDX-License-Identifier: AGPL-3.0-or-later' "$f" || spdx_missing="$spdx_missing $f"
+done
+ok "spdx: header in every script" "$spdx_missing" ""
 
 if command -v shellcheck >/dev/null; then
   shellcheck -x -S warning -e SC1091,SC2034 op-client.sh op-server.sh dev.sh build.sh test.sh sign-release.sh lib/common.sh tests/*.sh server/bin/[a-z]* image/bin/[a-z]*

@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lukáš Ježek <https://github.com/jezeklu>
 # Language runtimes next to the image Node, installed by mise into the home directory.
 #   orca-runtimes [--update] node@24 python@3.13
 # Without --update only missing runtimes are installed. With it, each gets its newest matching release

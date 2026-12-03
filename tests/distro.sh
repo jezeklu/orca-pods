@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lukáš Ježek <https://github.com/jezeklu>
 # Slim containers: package names, installation and version checks on each distribution.
 #   tests/distro.sh [image…]   all without arguments; PODS_CT=docker switches the runtime
 #   tests/distro.sh clean      remove downloaded images, fresh ones are pulled next time

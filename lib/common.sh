@@ -1,4 +1,6 @@
 # shellcheck shell=sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lukáš Ježek <https://github.com/jezeklu>
 # Shared by op-client and op-server. The caller sets ROLE before this file is loaded.
 
 set -eu

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lukáš Ježek <https://github.com/jezeklu>
 # Client: only system libraries and Tailscale, Orca comes from the host AppImage at runtime.
 # Server: tools for the projects, Orca lives in the home directory, see server/bin/orca-update.
 FROM debian:trixie-slim AS base
@@ -19,6 +21,8 @@ RUN apt-get update && apt-get upgrade -y \
 # which the image lacks: shells warn and vim falls back to Latin-1.
 ENV LANG=C.UTF-8
 COPY image/bin/ /usr/local/bin/
+# The image is shared through registries, so it carries the license.
+COPY LICENSE /usr/share/doc/orca-pods/LICENSE
 
 FROM base AS server
 ARG UV_VERSION=0.13.7

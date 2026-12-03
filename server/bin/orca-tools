@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lukáš Ježek <https://github.com/jezeklu>
 # Optional tools picked by PODS_TOOLS on the host. They live in the home directory, not in the image,
 # so they survive a new image.
 #   orca-tools agy openspec            install what is missing

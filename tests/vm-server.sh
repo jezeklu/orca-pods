@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lukáš Ježek <https://github.com/jezeklu>
 # In a VM: server role, then a real install with the systemd unit.
 set -eux
 sudo loginctl enable-linger "$(id -un)"

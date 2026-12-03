@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lukáš Ježek <https://github.com/jezeklu>
 # Orca releases for both roles, used inside the container only.
 #   orca-release version [version]        print the latest version, or check that the given one exists
 #   orca-release install DIR [version]    verify and extract into DIR/<version> unless it is there, print the version

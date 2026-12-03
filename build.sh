@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lukáš Ježek <https://github.com/jezeklu>
 # Builds the standalone files dist/op-client and dist/op-server.
 set -eu
 cd "$(dirname "$(readlink -f "$0")")"

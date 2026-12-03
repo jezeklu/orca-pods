@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lukáš Ježek <https://github.com/jezeklu>
 # Isolated Orca server in a rootless container.
 # Run it with help for the commands.
 
@@ -1349,6 +1351,9 @@ Settings  $CONFIG
           PODS_CONTAINERS, ...
 Data      $STORE
 More      https://github.com/jezeklu/orca-pods#readme
+
+Copyright (C) 2026 Lukáš Ježek. License AGPL-3.0-or-later, no warranty.
+Source: https://github.com/jezeklu/orca-pods
 USAGE
 }
 

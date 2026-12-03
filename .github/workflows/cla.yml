@@ -1,0 +1,26 @@
+name: cla
+
+# Fails until the CLA box in the pull request description is ticked, so a required check blocks the merge.
+# pull_request, not pull_request_target: no secrets, read-only token, and nothing from the pull request runs.
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions: {}
+
+jobs:
+  cla:
+    # The maintainer holds the copyright and signs nothing. A skipped job passes a required check.
+    if: github.event.pull_request.user.login != github.repository_owner
+    runs-on: ubuntu-latest
+    steps:
+      # The description reaches the shell only through the environment, never inside the script.
+      - env:
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          if printf '%s\n' "$BODY" | tr -d '\r' | grep -Eq '^[[:space:]]*- \[[xX]\] I have read \[CLA\.md\]'; then
+            echo "OK    CLA accepted"
+          else
+            echo "::error::Tick the CLA box in the pull request description, see CLA.md."
+            exit 1
+          fi

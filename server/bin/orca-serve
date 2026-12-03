@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lukáš Ježek <https://github.com/jezeklu>
 # Keeps Orca running as dev. Xvfb stays while serve is replaced, so an update does not touch it.
 set -u
 APP=$HOME/.local/share/orca-server

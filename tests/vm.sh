@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lukáš Ježek <https://github.com/jezeklu>
 # Isolation tests in a full QEMU VM: systemd, SELinux, AppArmor and rootless runs on the given distribution.
 # Needs only the QEMU package and /dev/kvm. Everything else stays in .local/vm, nothing is installed.
 #   tests/vm.sh [fedora|debian|ubuntu|archlinux…]   Fedora without an argument, Ubuntu is LTS 26.04
