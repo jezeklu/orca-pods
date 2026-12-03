@@ -371,10 +371,10 @@ nflow() { # PODS_CONTAINERS
   echo "$?"
 }
 ok "nested start: runs" "$(nflow 1)" 0
-ok "nested start: order" "$(cut -d' ' -f1-2 "$tmp/nf.log" | tr '\n' ' ')" "nested_files nested_live update_image check_image sha123 grant prepare_dirs check_home network run sha123 check_proc:$tmp/nf/server/proc-warning exec -d exec -d "
+ok "nested start: order" "$(cut -d' ' -f1-2 "$tmp/nf.log" | tr '\n' ' ')" "nested_files nested_live update_image check_image sha123 grant prepare_dirs check_home network run sha123 check_proc:$tmp/nf/server/proc-warning exec -d exec -d exec -d "
 ok "nested start: /state without setuid and devices" "$(grep -c '^run .*dst=/state,nosuid,nodev ' "$tmp/nf.log")" 1
 ok "nested start: warning kept in the store" "$(grep -c "^check_proc:$tmp/nf/server/proc-warning$" "$tmp/nf.log")" 1
-ok "nested start: orca-serve, then the Docker API helper" "$(grep '^exec' "$tmp/nf.log" | tr '\n' ' ')" "exec -d --user dev orca-pods-server orca-serve exec -d --user dev orca-pods-server orca-containers "
+ok "nested start: orca-serve, then the Docker API and healthcheck helpers" "$(grep '^exec' "$tmp/nf.log" | tr '\n' ' ')" "exec -d --user dev orca-pods-server orca-serve exec -d --user dev orca-pods-server orca-containers exec -d --user dev orca-pods-server orca-healthchecks "
 ok "nested start: profile written to the store" "$(cmp -s "$tmp/nf/server/seccomp-nested.json" server/seccomp-nested.json; echo $?)" 0
 ok "default start: runs" "$(nflow 0)" 0
 ok "default start: no image check, no home check, no helper" "$(grep -c -e check_image -e check_home -e check_proc -e orca-containers "$tmp/nf.log")" 0

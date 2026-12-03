@@ -402,7 +402,7 @@ Names are uppercase letters, digits and `_`. Names the server sets itself or tha
 
 ### Containers inside the server
 
-With `PODS_CONTAINERS=1`, `dev` can run rootless Podman inside the server: `podman` and `docker` commands, `docker compose` (Docker Compose v2 from the image, run against Podman), image builds, and a Docker API for testcontainers and devcontainers on `/run/user/30100/podman/podman.sock` (`DOCKER_HOST` points to it). The API listens on that unix socket only. It is the Podman of `dev` and gives nothing beyond what `dev` can do with `podman` directly. Without the setting, `podman` and `docker` only print a hint.
+With `PODS_CONTAINERS=1`, `dev` can run rootless Podman inside the server: `podman` and `docker` commands, `docker compose` (Docker Compose v2 from the image, run against Podman), image builds, and a Docker API for testcontainers and devcontainers on `/run/user/30100/podman/podman.sock` (`DOCKER_HOST` points to it). The API listens on that unix socket only. It is the Podman of `dev` and gives nothing beyond what `dev` can do with `podman` directly. Without the setting, `podman` and `docker` only print a hint. Podman runs healthchecks from systemd timers and the server has no systemd, so a helper of the server runs the healthchecks of nested containers by their interval, and `depends_on` with `condition: service_healthy` in Docker Compose works.
 
 **Host setup.** Nested containers need 65 536 IDs of their own, so the server needs 165 536 subordinate IDs instead of 65 536:
 
@@ -432,7 +432,7 @@ On hosts where `nsswitch.conf` reads subordinate IDs or accounts from SSSD or LD
 - The image runs with the larger map, so Podman keeps a second copy of its layers for it. The first start after turning the setting on and the first start of every new image take about a minute longer and need about the size of the image on disk again (measured in a VM: 55 s and 3.8 GB for the first start, 67 s for a new image). Pruning an old image at `update` removes its copy too.
 - `--pids-limit` is 16384. The memory and process limits of the server hold for all nested containers together. Their own `--memory` and `--pids-limit` are accepted and have no effect.
 
-**Limits.** No container inside a nested container, no KVM, no FUSE. `/tmp` and the root file system stay as they are, nested images live in `/home/dev/.local/share/containers`. The home has no quota, so nested images can fill the disk of the host. On Debian and Ubuntu the AppArmor profile `pasta` of the host logs a refused signal when a nested network goes away, which is harmless.
+**Limits.** No container inside a nested container, no KVM, no FUSE. Images build with Buildah, not BuildKit: a Dockerfile frontend named by `# syntax=` is not run, and an `ARG` of a stage is not passed on to stages built from it, so declare it in each stage that uses it. `/tmp` and the root file system stay as they are, nested images live in `/home/dev/.local/share/containers`. The home has no quota, so nested images can fill the disk of the host. On Debian and Ubuntu the AppArmor profile `pasta` of the host logs a refused signal when a nested network goes away, which is harmless.
 
 **Turning it off.** Files of nested containers belong to IDs of the added range. Once the range is gone, only `sudo` can delete them. So in this order:
 

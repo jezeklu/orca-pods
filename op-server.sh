@@ -719,6 +719,7 @@ start_server() {
   fi
   pod exec -d --user dev orca-pods-server orca-serve >/dev/null
   [ "$CONTAINERS" != 1 ] || pod exec -d --user dev orca-pods-server orca-containers >/dev/null
+  [ "$CONTAINERS" != 1 ] || pod exec -d --user dev orca-pods-server orca-healthchecks >/dev/null
   # Offline start must not fail on this, runtimes for projects are not needed to reach the server.
   [ -z "$RUNTIMES" ] || echo "Installing $RUNTIMES if missing..."
   # shellcheck disable=SC2086 # list of runtimes
@@ -1373,6 +1374,7 @@ run_tests() {
   sleep 3
   if [ "$CONTAINERS" = 1 ]; then
     pod exec -d --user dev orca-pods-server orca-containers >/dev/null
+    pod exec -d --user dev orca-pods-server orca-healthchecks >/dev/null
     # A default nested container, one that does not map dev, and root of a privileged one,
     # the strongest position in a nested server.
     at dev 'for _ in $(seq 20); do [ -e /run/orca-pods/nested ] && break; sleep 1; done
@@ -1441,6 +1443,12 @@ run_tests() {
       inside_at "$p" "$p: no host socket or runtime directory" "test ! -e /run/podman && test ! -e /var/run/docker.sock && test ! -e /run/user/$(id -u)"
       inside_at "$p" "$p: core_pattern, modprobe, sysrq-trigger and kcore closed" "$PROC_CLOSED"
     done
+    # Without systemd Podman schedules no healthcheck, orca-healthchecks runs them by their interval.
+    inside_at dev "dev: healthchecks of nested containers run" 'podman run -d --name orca-pods-health --health-cmd true \
+        --health-interval 2s docker.io/library/alpine sleep infinity >/dev/null || exit 1
+      for _ in $(seq 20); do
+        [ "$(podman inspect orca-pods-health --format "{{.State.Health.Status}}")" = healthy ] && break; sleep 1
+      done; s=$(podman inspect orca-pods-health --format "{{.State.Health.Status}}"); podman rm -f -t 0 orca-pods-health >/dev/null; [ "$s" = healthy ]'
     # A nested container on its own network gets the names of PODS_ALLOW from the /etc/hosts of the server.
     for t in $targets_allowed; do
       inside_at dev "nested network: $t resolves" "podman exec orca-pods-nested getent hosts '${t%:*}'"

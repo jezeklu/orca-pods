@@ -1,0 +1,42 @@
+#!/bin/bash
+# Healthchecks of nested containers. Podman schedules them with systemd timers, and the server has
+# no systemd, so a container stayed "starting" for ever and docker compose waited on
+# depends_on: condition: service_healthy. Each check runs one interval after the container is
+# first seen and then every interval, as Docker does. Runs as dev next to orca-containers.
+set -u
+# Podman's default interval, for a healthcheck that names none.
+DEFAULT_INTERVAL=30
+declare -A next
+while :; do
+  now=$(date +%s)
+  declare -A seen=()
+  ids=$(podman ps -q 2>/dev/null)
+  if [ -n "$ids" ]; then
+    # shellcheck disable=SC2086 # list of container IDs
+    while read -r id interval; do
+      [ -n "$id" ] && [ -n "$interval" ] || continue
+      # Seconds as Go prints them, such as 30 or 0.5. 0 means none was set.
+      case "$interval" in
+        0) interval=$DEFAULT_INTERVAL ;;
+        0.*) interval=1 ;;
+        *) interval=${interval%.*} ;;
+      esac
+      seen[$id]=1
+      if [ -z "${next[$id]:-}" ]; then
+        next[$id]=$((now + interval))
+      elif [ "${next[$id]}" -le "$now" ]; then
+        # In the background, a slow check must not hold up the others.
+        podman healthcheck run "$id" >/dev/null 2>&1 &
+        next[$id]=$((now + interval))
+      fi
+    done < <(podman inspect --format '{{.ID}} {{if .Config.Healthcheck}}{{.Config.Healthcheck.Interval.Seconds}}{{end}}' $ids 2>/dev/null)
+  fi
+  # Containers that are gone.
+  for id in "${!next[@]}"; do
+    [ -n "${seen[$id]:-}" ] || unset "next[$id]"
+  done
+  unset seen
+  # Checks that hang until their timeout must not pile up without limit.
+  [ "$(jobs -pr | wc -l)" -lt 50 ] || wait -n
+  sleep 1
+done
