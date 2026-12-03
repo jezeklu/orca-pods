@@ -29,7 +29,8 @@ Host
 Rootless network namespace + firewall ── orca-pods-server container
                                            ├── orca-ide serve :6768
                                            ├── tailscaled ── tailnet ── remote client, phone
-                                           └── outbound TCP 443 and UDP only, no LAN, no host
+                                           └── outbound TCP 443 and UDP only, no LAN, no host,
+                                               only the internal targets you list in PODS_ALLOW
 ```
 
 ## Contents
@@ -39,7 +40,7 @@ Rootless network namespace + firewall ── orca-pods-server container
 - [What the containers get from the host](#what-the-containers-get-from-the-host)
 - [Client](#client): [first run](#first-run), [daily use](#daily-use), [security boundary](#client-security-boundary)
 - [Tailscale policy](#tailscale-policy)
-- [Server](#server): [configuration](#configuration), [install](#what-install-touches), [projects](#projects), [coding agents](#coding-agents), [skills](#skills), [Git and GitHub](#git-and-github), [containers inside](#containers-inside-the-server), [updates](#updates), [security boundary](#server-security-boundary)
+- [Server](#server): [configuration](#configuration), [install](#what-install-touches), [projects](#projects), [coding agents](#coding-agents), [skills](#skills), [Git and GitHub](#git-and-github), [internal services](#internal-services), [containers inside](#containers-inside-the-server), [updates](#updates), [security boundary](#server-security-boundary)
 - [Development](#development), [Tests](#tests), [CI/CD](#cicd)
 - [Contributing and security](#contributing-and-security), [License](#license)
 
@@ -91,10 +92,12 @@ This is the whole interface between the host and each container. Nothing else fr
 |---|---|---|
 | `/home/dev` | `~/.local/share/orca-pods/<instance>/home`: projects, agent logins, Orca, skills, runtimes | Read-write, belongs to the container only |
 | `/state` | `~/.local/share/orca-pods/<instance>/state`: Tailscale state | Read-write, belongs to the container only |
-| `/secrets` | `$PODS_SECRETS_DIR`: GitHub tokens | Read-only, `noexec,nosuid,nodev` |
+| `/secrets` | `$PODS_SECRETS_DIR`: tokens for GitHub and other git hosts, variables and certificate authorities for internal services | Read-only, `noexec,nosuid,nodev` |
 | `/etc/machine-id`, `/var/lib/dbus/machine-id` | `~/.local/share/orca-pods/<instance>/machine-id`, a random id the script creates | Read-only |
 | `/dev/net/tun` | The TUN device, for Tailscale | Device |
 | Port 6768 | Published only on `127.0.0.1:6769` of the host | Network |
+| Ports of `PODS_PUBLISH` | Each published on the same port of `127.0.0.1` of the host | Network |
+| Internal targets | Only with `PODS_ALLOW`: the listed `name:port` pairs, each name looked up on the host at start and added to `/etc/hosts` | Network, a deliberate hole into the LAN or the VPN |
 
 **Client**
 
@@ -113,7 +116,7 @@ This is the whole interface between the host and each container. Nothing else fr
 - The root file system is read-only, `/tmp` and `/run` are tmpfs.
 - No capabilities except `NET_ADMIN` for Tailscale, and `no-new-privileges`. A server with `PODS_CONTAINERS=1` differs, see [Containers inside the server](#containers-inside-the-server).
 - User IDs are mapped into your subordinate range, so `dev` in the container is not your host user.
-- The firewall in the rootless network namespace allows only outbound TCP 443 and UDP, never the LAN, the VPN or the host. Neither container starts without it.
+- The firewall in the rootless network namespace allows only outbound TCP 443 and UDP, never the LAN, the VPN or the host. Neither container starts without it. The only exception are the internal targets of a server with `PODS_ALLOW`, see [Internal services](#internal-services).
 
 From your own home directory only these reach a container: the secrets folder on the server, the Wayland socket and, with `PODS_AUDIO=1`, the audio socket on the client. Everything else in the tables is data that belongs to the container. The git settings that `op-server install` copies become the container's own, see [Git and GitHub](#git-and-github).
 
@@ -229,15 +232,28 @@ Without the file, `install` creates it with `PODS_SECRETS_DIR` only. Later chang
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `PODS_SECRETS_DIR` | `~/.local/share/orca-pods/secrets.d/<instance>` | The only host folder you choose for the container, mounted read-only at `/secrets`. It holds the [GitHub tokens](#git-and-github). It must be an absolute path on a local file system with ACL support, not your home directory or above it, not inside `.ssh`, without `:` or `,`, and must not overlap the data of an instance or the secrets of another instance. `install` creates it and grants the container user read access. |
+| `PODS_SECRETS_DIR` | `~/.local/share/orca-pods/secrets.d/<instance>` | The only host folder you choose for the container, mounted read-only at `/secrets`. It holds the [GitHub tokens](#git-and-github) and what [internal services](#internal-services) need. It must be an absolute path on a local file system with ACL support, not your home directory or above it, not inside `.ssh`, without `:` or `,`, and must not overlap the data of an instance or the secrets of another instance. `install` creates it and grants the container user read access. |
 | `PODS_TOOLS` | empty | Optional tools installed into the container home at start, space-separated. Off by default. Supported: `agy` (Antigravity CLI) and `openspec` (OpenSpec CLI), see [Coding agents](#coding-agents). |
 | `PODS_RUNTIMES` | empty | Runtimes next to the image Node, installed by mise at start, for example `node@24 python@3.13`. See [Node and other runtimes](#node-and-other-runtimes). |
 | `PODS_PORT` | `6769` | Port on `127.0.0.1` for a local Orca. |
+| `PODS_PUBLISH` | empty | More ports of the container on the same port of `127.0.0.1`, space-separated, for example `3000 5173`. See [Projects](#projects). |
 | `PODS_MEMORY` | `10g` | Memory limit of the container. |
+| `PODS_ALLOW` | empty | Internal services the container may reach in the LAN or the VPN, space-separated `name:port` or `address:port`, for example `git.internal.example:443`. Each entry opens the firewall for exactly that pair. See [Internal services](#internal-services). |
 | `PODS_CONTAINERS` | empty | `1` runs rootless Podman and a Docker API inside the server. Needs more subordinate IDs on the host, see [Containers inside the server](#containers-inside-the-server). |
 | `PODS_IMAGE` | `docker.io/jezeklu/orca-pods:server` | Image to run, for forks. |
 | `PODS_PULL` | `1` | `0` starts with the local image without pulling a new one. |
 | `PODS_STORE` | `~/.local/share/orca-pods` | Where instance data lives, one subfolder per instance. |
+
+**The secrets folder.** The server reads only these folders in `PODS_SECRETS_DIR`, under fixed names. `install`, and so `create`, creates them empty and says what goes in, and `status` counts what each holds:
+
+| Folder | What goes in | Takes effect | See |
+|---|---|---|---|
+| `github/` | `<owner>.token`, a GitHub token per user or organization, `default.token` for `gh` | Right away | [Git and GitHub](#git-and-github) |
+| `git/` | `<host>.token`, a token per other git host such as GitLab, optional `<host>.user` | Right away, the HTTPS rewrite of SSH remotes in the next shell | [Other git hosts](#git-and-github) |
+| `env/` | `<NAME>`, a value that becomes the variable `NAME` in every shell and in Orca | In the next shell | [Internal services](#internal-services) |
+| `ca/` | `*.pem` or `*.crt`, certificate authorities of internal services | At the next start | [Internal services](#internal-services) |
+
+Each file holds the bare value, a token on one line or a PEM certificate. Anything else in the folder is ignored by the server but readable in the container.
 
 Besides `PODS_SECRETS_DIR`, the container gets nothing from the host. `install` copies the git settings you pick, see [Git and GitHub](#git-and-github). Skills are not shared with the host, see [Skills](#skills) and [What the containers get from the host](#what-the-containers-get-from-the-host).
 
@@ -291,6 +307,8 @@ orca project setup-clone --project github:<owner>/<repo> \
 ```
 
 `orca host list` shows every target Orca can clone to, including the server. Use HTTPS URLs, SSH remotes are rewritten to HTTPS in the container anyway. Install dependencies from a terminal of that project in Orca, which runs in the container.
+
+**Dev servers in the browser of the host.** `PODS_PUBLISH="3000 5173"` publishes these ports of the container on the same ports of `127.0.0.1` of the host, never on another address. The server in the container must listen on `0.0.0.0`, not on `127.0.0.1`, for example `next dev -H 0.0.0.0` or `vite --host 0.0.0.0`. Any process of any user on the host can open these ports, as with every port on `127.0.0.1`.
 
 ### Coding agents
 
@@ -347,16 +365,19 @@ Save the value without the shell history:
 
 ```bash
 . ~/.config/orca-pods/server.env
-install -d -m 700 "$PODS_SECRETS_DIR" "$PODS_SECRETS_DIR/github"
-install -m 600 /dev/null "$PODS_SECRETS_DIR/github/<owner>.token"
+mkdir -p "$PODS_SECRETS_DIR/github"
 nano "$PODS_SECRETS_DIR/github/<owner>.token"
 ```
 
 A renewed token goes into the same file, no restart needed.
 
+**Access to the secrets folder.** `install` creates the folder with mode `700`, so only you can enter it on the host. Each start grants the container user read access with ACLs, and the default ACL passes it on to files and folders you add later, so a new file works without a restart. Do not run `chmod` in the folder and do not create files there with mode `600`, such as `install -m 600` or `cp` of such a file: either takes the read access of the server away. `op-server restart` grants it again, and `doctor` names every file a running server cannot read. `ls -l` shows the ACL mask where the group would be, so `640` or `750` there is expected, the group itself has no access.
+
+**Other git hosts.** A GitLab or another git server gets one token per host in `$PODS_SECRETS_DIR/git/<host>.token`, the host in lowercase as in the URL, with `:<port>` when the URL has one, for example `git/git.internal.example.token`. Git sends it with the user name `oauth2`, which GitLab expects for access tokens. Another name goes into `git/<host>.user`. SSH remotes of each such host are rewritten to HTTPS too, submodules included, through `GIT_CONFIG_COUNT` and `GIT_CONFIG_KEY_n` in the environment of every shell, so leave these variables to the server. Hosts with a port keep their remote URL. An SSH remote of a host without a token fails after 10 seconds and names the token file, the firewall drops port 22 unless `PODS_ALLOW` lists it. A new host takes effect in the next shell, `github.com` in `git/` is ignored. `glab`, the GitLab CLI, gets the token of the host of `origin`, or of `GITLAB_HOST` when set. For a GitLab project access token, the scopes `read_repository` and `write_repository` cover git, `read_api` adds `glab` read access. Leave out `api`, which reaches CI/CD variables and settings.
+
 ### Node and other runtimes
 
-The server image is made for Node.js projects. It ships the current Node release in `/opt/node` with npm and pnpm, the system libraries for Playwright's Chromium, and build tools for native modules (`gcc`, `make`, `python3`). Other languages are not in the image, mise installs them into the home directory. The locale is `C.UTF-8`, the only one in the image, so set no other `LANG` or `LC_*` value.
+The server image is made for Node.js projects. It ships the current Node release in `/opt/node` with npm and pnpm, the system libraries for every Playwright browser (Chromium, Firefox and WebKit, as the Playwright of the image build needs them), and build tools for native modules (`gcc`, `make`, `python3`). Other languages are not in the image, mise installs them into the home directory. The locale is `C.UTF-8`, the only one in the image, so set no other `LANG` or `LC_*` value.
 
 [mise](https://mise.jdx.dev) picks the versions on every `cd`: `.nvmrc`, `.node-version`, `.tool-versions` or `mise.toml`, also from a parent folder. A folder without them gets the image Node. Shells without the mise hook, such as the commands of coding agents, get the same versions through the mise shims on the `PATH`. The image Node is linked into mise, so a project asking for its major downloads nothing.
 
@@ -364,9 +385,35 @@ Other versions and languages live in `/home/dev/.local/share/mise` and survive a
 
 `npm install -g --prefix ~/.local <package>` and `uv tool install <package>` put tools into `/home/dev/.local/bin`. The system is read-only and there is no `sudo`, so a package from the distribution goes into the `Dockerfile` and comes with the next image. Forks set their own image with `PODS_IMAGE`.
 
+### Internal services
+
+The firewall keeps the LAN, the VPN and the host out of reach. For projects that need a service there, such as a company git server or package registry, list each one in `PODS_ALLOW`:
+
+```bash
+PODS_ALLOW="git.internal.example:443 registry.internal.example:8443 10.0.0.5:5432"
+```
+
+At every start `op-server` looks up each name on the host, with the resolver of the host and so the DNS of a VPN, and takes the first IPv4 address. The firewall then lets through TCP to exactly that address and port, before every rule that blocks the LAN, and the container gets the name in its `/etc/hosts`. Nothing else is resolved inside: the container still asks only public DNS servers, so the names of your internal network stay unknown to it, and no DNS query can leave through the VPN. Nested containers with `PODS_CONTAINERS=1` go through the same firewall and get the same names.
+
+- Each entry is a hole into the LAN or the VPN. Anything in the container, agents included, can talk to that port and send data there. List only what the projects need.
+- Addresses are taken at start. When a VPN connects later or hands out other addresses, run `op-server restart`. A name that does not resolve at start stays blocked and the server starts anyway, so a VPN that is not up at boot does not stop the server. `status` lists the targets and their addresses, `doctor` warns when a name now resolves to another address or not at all.
+- An address of the host itself, a loopback, link-local or multicast address and the container network are refused, the server does not start with them.
+- IPv6 stays blocked as a whole. Other protocols than TCP are not opened.
+
+**Tokens as variables.** Each file `$PODS_SECRETS_DIR/env/<NAME>` becomes the variable `NAME` in every shell of the container and in Orca, read when the shell starts, so a new or renewed value needs no restart. Tools that read a token from the environment then find it without the token lying in a project, for example a private npm registry in `~/.npmrc` of the container:
+
+```ini
+@example-org:registry=https://git.internal.example/api/v4/groups/42/-/packages/npm/
+//git.internal.example/api/v4/groups/42/-/packages/npm/:_authToken=${EXAMPLE_NPM_TOKEN}
+```
+
+Names are uppercase letters, digits and `_`. Names the server sets itself or that change how programs start are skipped, such as `PATH`, `LD_*`, `NODE_OPTIONS`, `GIT_*`, `SSL_*`, `XDG_*` and `PODS_*`.
+
+**Own certificate authorities.** Internal services often have certificates of a company CA. Put it into `$PODS_SECRETS_DIR/ca/` as a PEM file, `*.pem` or `*.crt`. At start the server bundles these with the CAs of the system in `~/.local/state/orca-pods/ca-bundle.crt` and points `SSL_CERT_FILE`, `GIT_SSL_CAINFO`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE` and `NODE_EXTRA_CA_CERTS` at it, which covers git, curl, Node, npm, pnpm, Python and Go tools. A changed CA needs `op-server restart`, a file that is no certificate stops the start. Chromium and Playwright keep their own certificate store, and images built inside the server do not get the CA.
+
 ### Containers inside the server
 
-With `PODS_CONTAINERS=1`, `dev` can run rootless Podman inside the server: `podman` and `docker` commands, `docker compose` (Docker Compose v2 from the image, run against Podman), image builds, and a Docker API for testcontainers and devcontainers on `/run/user/30100/podman/podman.sock` (`DOCKER_HOST` points to it). The API listens on that unix socket only. It is the Podman of `dev` and gives nothing beyond what `dev` can do with `podman` directly. Without the setting, `podman` and `docker` only print a hint.
+With `PODS_CONTAINERS=1`, `dev` can run rootless Podman inside the server: `podman` and `docker` commands, `docker compose` (Docker Compose v2 from the image, run against Podman), image builds, and a Docker API for testcontainers and devcontainers on `/run/user/30100/podman/podman.sock` (`DOCKER_HOST` points to it). The API listens on that unix socket only. It is the Podman of `dev` and gives nothing beyond what `dev` can do with `podman` directly. Without the setting, `podman` and `docker` only print a hint. Podman runs healthchecks from systemd timers and the server has no systemd, so a helper of the server runs the healthchecks of nested containers by their interval, and `depends_on` with `condition: service_healthy` in Docker Compose works.
 
 **Host setup.** Nested containers need 65 536 IDs of their own, so the server needs 165 536 subordinate IDs instead of 65 536:
 
@@ -396,7 +443,7 @@ On hosts where `nsswitch.conf` reads subordinate IDs or accounts from SSSD or LD
 - The image runs with the larger map, so Podman keeps a second copy of its layers for it. The first start after turning the setting on and the first start of every new image take about a minute longer and need about the size of the image on disk again (measured in a VM: 55 s and 3.8 GB for the first start, 67 s for a new image). Pruning an old image at `update` removes its copy too.
 - `--pids-limit` is 16384. The memory and process limits of the server hold for all nested containers together. Their own `--memory` and `--pids-limit` are accepted and have no effect.
 
-**Limits.** No container inside a nested container, no KVM, no FUSE. `/tmp` and the root file system stay as they are, nested images live in `/home/dev/.local/share/containers`. The home has no quota, so nested images can fill the disk of the host. On Debian and Ubuntu the AppArmor profile `pasta` of the host logs a refused signal when a nested network goes away, which is harmless.
+**Limits.** No container inside a nested container, no KVM, no FUSE. Images build with Buildah, not BuildKit: a Dockerfile frontend named by `# syntax=` is not run, and an `ARG` of a stage is not passed on to stages built from it, so declare it in each stage that uses it. `/tmp` and the root file system stay as they are, nested images live in `/home/dev/.local/share/containers`. The home has no quota, so nested images can fill the disk of the host. On Debian and Ubuntu the AppArmor profile `pasta` of the host logs a refused signal when a nested network goes away, which is harmless.
 
 **Turning it off.** Files of nested containers belong to IDs of the added range. Once the range is gone, only `sudo` can delete them. So in this order:
 
@@ -472,11 +519,11 @@ The private key stays on the maintainer's machine. CI builds a release but canno
 
 ### Server security boundary
 
-- The container cannot reach the host or the LAN, only outbound TCP 443 and UDP, with `PODS_CONTAINERS=1` also TCP 80. It does not start without the firewall.
+- The container cannot reach the host or the LAN, only outbound TCP 443 and UDP, with `PODS_CONTAINERS=1` also TCP 80. It does not start without the firewall. `PODS_ALLOW` opens the listed internal targets and nothing else, see [Internal services](#internal-services).
 - Nested containers are no boundary against an agent: `dev` can start them privileged. The boundary is the server container, see [Containers inside the server](#containers-inside-the-server).
-- The port for a local Orca listens only on `127.0.0.1` and requires a pairing code.
+- The port for a local Orca listens only on `127.0.0.1` and requires a pairing code. The ports of `PODS_PUBLISH` also listen only there, but ask for nothing: what runs behind them decides.
 - Projects in the container see each other. An agent can change anything in `/home/dev`, including Orca, but nothing outside the container.
-- An agent can read the secrets in `/secrets` and send them out over HTTPS. Put there only what agents need.
+- An agent can read the secrets in `/secrets` and send them out over HTTPS, the variables from `/secrets/env` too. Put there only what agents need, with the narrowest scopes the services offer.
 - Instances are kept apart by what is mounted, not by file permissions: the container user maps to the same host UID in every instance, so the read ACL on a secrets folder holds for all of them. Only its own folder is mounted into an instance.
 - An agent can read and change the git settings copied at install. Copy only what you would show it.
 - The disk is not encrypted, the server has to boot without a password.

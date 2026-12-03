@@ -1,0 +1,27 @@
+#!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lukáš Ježek <https://github.com/jezeklu>
+# Gives glab the token git uses for the GitLab host, /secrets/git/<host>.token: the host of
+# GITLAB_HOST when set, else the host of origin. glab sends a token from the environment only to
+# GITLAB_HOST, so both are set together.
+host=${GITLAB_HOST:-}
+host=${host#https://}
+host=${host%%/*}
+if [ -z "$host" ]; then
+  url=$(git remote get-url origin 2>/dev/null || true)
+  if [[ "$url" =~ ^https://([^/@]+@)?([^/]+)/ ]]; then
+    host=${BASH_REMATCH[2]}
+  elif [[ "$url" =~ ^ssh://([^/@]+@)?([^/:]+)(:[0-9]+)?/ ]]; then
+    host=${BASH_REMATCH[2]}
+  elif [[ "$url" =~ ^[^/@:]+@([^/:]+): ]]; then
+    host=${BASH_REMATCH[1]}
+  fi
+fi
+host=$(tr 'A-Z' 'a-z' <<<"$host")
+case "$host" in ""|*[!a-z0-9.:-]*|[.:-]*|*..*) host="" ;; esac
+if [ -n "$host" ] && [ -r "/secrets/git/$host.token" ]; then
+  GITLAB_TOKEN=$(cat "/secrets/git/$host.token")
+  GITLAB_HOST=$host
+  export GITLAB_TOKEN GITLAB_HOST
+fi
+exec /usr/bin/glab "$@"

@@ -89,6 +89,8 @@ sudo systemctl restart "user@$(id -u).service"
 export XDG_RUNTIME_DIR="/run/user/$(id -u)"
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
 if [ -n "${PODS_VM_SERVER:-}" ]; then
+  # An internal target for PODS_ALLOW: the host of QEMU, a private address the firewall otherwise drops.
+  echo "10.0.2.2 allowed.internal.example" | sudo tee -a /etc/hosts >/dev/null
   df -h / | tail -n 1
   sh tests/vm-server.sh || {
     df -h / | tail -n 1

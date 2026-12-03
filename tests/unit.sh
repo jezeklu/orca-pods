@@ -91,6 +91,24 @@ done
 ( PODS_SOURCED=1 PODS_RUNTIMES='node@24 python@3.13 go@1.25' sh -c '. ./op-server.sh' ) >/dev/null 2>&1
 ok "PODS_RUNTIMES list accepted" $? 0
 
+for allow in 'git.internal.example' 'git.internal.example:0' 'git.internal.example:65536' 'git.internal.example:0443' \
+  'git.internal.example:1234567' ':443' 'git.internal.example:' 'a:b:443' '-x:443' '.x:443' 'x.:443' 'a..b:443' \
+  'GIT.example:443' 'x;id:443' '*:443' 'x:443,y:443'; do
+  ( PODS_SOURCED=1 PODS_ALLOW=$allow sh -c '. ./op-server.sh' ) >/dev/null 2>&1
+  ok "PODS_ALLOW '$allow' rejected" $? 1
+done
+( PODS_SOURCED=1 PODS_ALLOW='git.internal.example:443 10.0.0.5:8443  db-1.internal.example:65535' sh -c '. ./op-server.sh' ) >/dev/null 2>&1
+ok "PODS_ALLOW list accepted" $? 0
+
+for publish in '3000,5173' 'x' '0' '03000' '65536' '1234567' '6768' '6769' '3000 3000'; do
+  ( PODS_SOURCED=1 PODS_PUBLISH=$publish sh -c '. ./op-server.sh' ) >/dev/null 2>&1
+  ok "PODS_PUBLISH '$publish' rejected" $? 1
+done
+( PODS_SOURCED=1 PODS_PUBLISH='3000  5173 65535' sh -c '. ./op-server.sh' ) >/dev/null 2>&1
+ok "PODS_PUBLISH list accepted" $? 0
+( PODS_SOURCED=1 PODS_PORT=6770 PODS_PUBLISH='6769' sh -c '. ./op-server.sh' ) >/dev/null 2>&1
+ok "PODS_PUBLISH 6769 accepted with another PODS_PORT" $? 0
+
 for audio in 2 yes ' '; do
   ( PODS_SOURCED=1 PODS_AUDIO=$audio sh -c '. ./op-client.sh' ) >/dev/null 2>&1
   ok "PODS_AUDIO '$audio' rejected" $? 1
@@ -123,6 +141,87 @@ rules=$(firewall_rules)
 for want in 'iifname "br-orca-pods" drop' 'tcp dport 443 accept' '192.168.0.0/16' 'meta nfproto ipv6 drop'; do
   case "$rules" in *"$want"*) r=ok ;; *) r=bad ;; esac; ok "firewall: $want" "$r" ok
 done
+
+# Allowed targets: before every drop and only as address and port pairs. Without them nothing changes,
+# the client calls firewall_rules without an argument.
+rules=$(firewall_rules "10.0.0.5 8443
+192.168.1.9 22")
+allow_line=$(printf '%s\n' "$rules" | grep -n 'ip daddr . tcp dport { 10.0.0.5 . 8443, 192.168.1.9 . 22 } accept' | cut -d: -f1)
+first_drop=$(printf '%s\n' "$rules" | grep -n '^    ip daddr {' | head -n 1 | cut -d: -f1)
+ok "firewall: allowed pairs before the drops" "$([ -n "$allow_line" ] && [ "$allow_line" -lt "$first_drop" ] && echo yes)" yes
+ok "firewall: one allow rule" "$(printf '%s\n' "$rules" | grep -c 'tcp dport {')" 1
+ok "firewall: unchanged without targets" "$(firewall_rules "")" "$(firewall_rules)"
+case "$(firewall_rules)" in *"tcp dport {"*) r=bad ;; *) r=ok ;; esac; ok "firewall: no allow rule without targets" "$r" ok
+
+# Lookup on the host: the first address, literals as they are, a missing name stays out with a warning.
+allow_run() { # PODS_ALLOW function
+  PODS_SOURCED=1 PODS_ALLOW=$1 sh -c '. ./op-server.sh; set +e
+    getent() { case "$2" in git.internal.example) printf "10.0.0.5 STREAM git\n10.0.0.5 DGRAM\n10.0.0.6 STREAM\n" ;; *) return 2 ;; esac; }
+    host_addresses() { printf "192.168.1.20\n203.0.113.7\n"; }
+    pod() { printf "[{ \"subnets\": [ {\n  \"subnet\": \"10.89.0.0/24\",\n  \"gateway\": \"10.89.0.1\" } ] }]\n"; }
+    '"$2"
+}
+ok "allow: lookup" "$(allow_run 'git.internal.example:443 10.1.2.3:22 missing.internal.example:443' resolve_allow 2>/dev/null | tr '\n' ' ')" \
+  "git.internal.example 10.0.0.5 443 10.1.2.3 10.1.2.3 22 "
+ok "allow: warning for a missing name" "$(allow_run 'missing.internal.example:443' resolve_allow 2>&1)" \
+  "WARNING: cannot resolve missing.internal.example, missing.internal.example:443 stays blocked until the next start."
+ok "allow: one --add-host per name, none for an address" \
+  "$(allow_run '' 'allowed_hosts "git.internal.example 10.0.0.5 443
+git.internal.example 10.0.0.5 22
+10.1.2.3 10.1.2.3 22"')" "--add-host git.internal.example:10.0.0.5 "
+ok "allow: rules get address and port" "$(allow_run '' 'allowed_rules "git.internal.example 10.0.0.5 443"')" "10.0.0.5 443"
+for addr in 127.0.0.1 0.0.0.0 169.254.1.2 224.0.0.1 255.255.255.255 192.168.1.20 203.0.113.7 10.89.0.1 10.89.0.200; do
+  allow_run '' "check_allowed 'x.internal.example $addr 443'" >/dev/null 2>&1
+  ok "allow: $addr refused" $? 1
+done
+for addr in 10.0.0.5 10.89.1.1 172.16.0.1 192.168.1.21 100.64.0.1 1.1.1.1; do
+  allow_run '' "check_allowed 'x.internal.example $addr 443'" >/dev/null 2>&1
+  ok "allow: $addr accepted" $? 0
+done
+ok "allow: refusal names the target" "$(allow_run '' "check_allowed 'x.internal.example 127.0.0.1 443'" 2>&1)" \
+  "PODS_ALLOW: x.internal.example:443 is 127.0.0.1, the host, a local address or the container network, which stays closed."
+# doctor names secrets the server cannot read, from the effective rights of the container user.
+sa=$tmp/secrets-access
+mkdir -p "$sa/git" "$sa/env"
+: >"$sa/git/ok.token"; : >"$sa/git/masked.token"; : >"$sa/env/NO_ENTRY"
+ok "secrets access: unreadable files named" "$(PODS_SOURCED=1 PODS_SECRETS_DIR=$sa sh -c '. ./op-server.sh
+  instance_running() { :; }; dev_host_uid() { echo 554388; }
+  getfacl() { case "$2" in
+    */masked.token) printf "user::rw-\nuser:554388:r--\t#effective:---\nmask::---\n" ;;
+    */NO_ENTRY) printf "user::rw-\ngroup::---\n" ;;
+    */git|*/env|"$PODS_SECRETS_DIR") printf "user::rwx\nuser:554388:r-x\nmask::r-x\n" ;;
+    *) printf "user::rw-\nuser:554388:r--\nmask::r--\n" ;;
+  esac; }
+  secrets_access_doctor' | sort)" \
+  "WARNING: the server cannot read $sa/env/NO_ENTRY, a chmod or mode 600 removed its access. Grant it again: sh restart
+WARNING: the server cannot read $sa/git/masked.token, a chmod or mode 600 removed its access. Grant it again: sh restart"
+ok "secrets access: a stopped server is not checked" "$(PODS_SOURCED=1 PODS_SECRETS_DIR=$sa sh -c '. ./op-server.sh
+  instance_running() { return 1; }; getfacl() { echo bad; }; secrets_access_doctor')" ""
+rm -rf "$sa"
+
+# pair names the missing Orca instead of waiting for a code that never comes.
+ok "pair: no Orca installed" "$(PODS_SOURCED=1 sh -c '. ./op-server.sh; require_running() { :; }
+  pod() { case "$*" in *" test -x "*) return 1 ;; *) echo "pod $*" ;; esac; }; pairing' 2>&1; echo "rc=$?")" \
+  "Orca is not installed in the server yet. Install it: sh orca-update
+rc=1"
+case "$(PODS_SOURCED=1 sh -c '. ./op-server.sh; require_running() { :; }; root_exec() { return 1; }
+  pod() { case "$*" in *" test -x "*) return 0 ;; *) echo "pod $*" ;; esac; }; pairing' 2>/dev/null)" in
+  "pod exec --user dev orca-pods-server orca-pair ws://127.0.0.1:6769") r=ok ;; *) r=bad ;; esac
+ok "pair: Orca installed, codes requested" "$r" ok
+
+# doctor compares a fresh lookup with the firewall of the running server, status shows what it has.
+mkdir -p "$tmp/store/server"
+printf 'git.internal.example 10.0.0.9 443\n' >"$tmp/store/server/allow"
+ok "allow: doctor sees a changed address" \
+  "$(allow_run 'git.internal.example:443 missing.internal.example:443 10.1.2.3:22' 'instance_running() { :; }; allow_doctor' | tr '\n' '|')" \
+  "WARNING: PODS_ALLOW: git.internal.example:443 is now 10.0.0.5, the firewall has 10.0.0.9. Restart: sh restart|WARNING: PODS_ALLOW: missing.internal.example does not resolve on this host, missing.internal.example:443 stays blocked.|WARNING: PODS_ALLOW: 10.1.2.3:22 is now 10.1.2.3, the firewall has no address for it. Restart: sh restart|"
+ok "allow: doctor of a stopped server only resolves" \
+  "$(allow_run 'git.internal.example:443' 'instance_running() { return 1; }; allow_doctor')" "OK    PODS_ALLOW: git.internal.example:443 at 10.0.0.5"
+ok "network: status" "$(PODS_PUBLISH='3000 5173' allow_run 'git.internal.example:443 missing.internal.example:443' status_network | tr '\n' '|')" \
+  "|Network|  Published 127.0.0.1:3000, 127.0.0.1:5173|  Allowed   git.internal.example:443 at 10.0.0.9|  Blocked   missing.internal.example:443, not resolved at start: sh restart|"
+rm -rf "$tmp/store/server"
+for v in 10.0.0.5 255.255.255.255; do allow_run '' "is_ipv4 $v"; ok "ipv4: $v" $? 0; done
+for v in 10.0.0 10.0.0.256 a.b.c.d 1.2.3.4.5; do allow_run '' "is_ipv4 $v"; ok "ipv4: $v is not" $? 1; done
 
 # Host UID of dev, namespace ID 30101: from the running user namespace, else /etc/subuid in file order.
 me=$(id -un)
@@ -252,6 +351,9 @@ for f in "$f0" "$f1"; do
   case "$f" in *" --uidmap 0:1:"*" --gidmap 0:1:"*" --memory 10g --pids-limit "*) r=ok ;; *) r=bad ;; esac
   ok "flags: map from 0:1: and limits in both modes" "$r" ok
 done
+fp=$(PODS_PUBLISH='3000 5173' flags 0)
+case "$fp" in *" -p 127.0.0.1:6769:6768 -p 127.0.0.1:3000:3000 -p 127.0.0.1:5173:5173 --extra orca-pods "*) r=ok ;; *) r=bad ;; esac
+ok "flags: PODS_PUBLISH on loopback only" "$r" ok
 ok "flags: default mode passes no seccomp option" "$(printf '%s' "$f0" | grep -c seccomp)" 0
 
 # Nested start: the order of the checks, the profile in the store, the helper for the Docker API.
@@ -269,10 +371,10 @@ nflow() { # PODS_CONTAINERS
   echo "$?"
 }
 ok "nested start: runs" "$(nflow 1)" 0
-ok "nested start: order" "$(cut -d' ' -f1-2 "$tmp/nf.log" | tr '\n' ' ')" "nested_files nested_live update_image check_image sha123 grant prepare_dirs check_home network run sha123 check_proc:$tmp/nf/server/proc-warning exec -d exec -d "
+ok "nested start: order" "$(cut -d' ' -f1-2 "$tmp/nf.log" | tr '\n' ' ')" "nested_files nested_live update_image check_image sha123 grant prepare_dirs check_home network run sha123 check_proc:$tmp/nf/server/proc-warning exec -d exec -d exec -d "
 ok "nested start: /state without setuid and devices" "$(grep -c '^run .*dst=/state,nosuid,nodev ' "$tmp/nf.log")" 1
 ok "nested start: warning kept in the store" "$(grep -c "^check_proc:$tmp/nf/server/proc-warning$" "$tmp/nf.log")" 1
-ok "nested start: orca-serve, then the Docker API helper" "$(grep '^exec' "$tmp/nf.log" | tr '\n' ' ')" "exec -d --user dev orca-pods-server orca-serve exec -d --user dev orca-pods-server orca-containers "
+ok "nested start: orca-serve, then the Docker API and healthcheck helpers" "$(grep '^exec' "$tmp/nf.log" | tr '\n' ' ')" "exec -d --user dev orca-pods-server orca-serve exec -d --user dev orca-pods-server orca-containers exec -d --user dev orca-pods-server orca-healthchecks "
 ok "nested start: profile written to the store" "$(cmp -s "$tmp/nf/server/seccomp-nested.json" server/seccomp-nested.json; echo $?)" 0
 ok "default start: runs" "$(nflow 0)" 0
 ok "default start: no image check, no home check, no helper" "$(grep -c -e check_image -e check_home -e check_proc -e orca-containers "$tmp/nf.log")" 0
@@ -712,6 +814,13 @@ cunit dup "$cx/config/orca-pods/work.env"
 out=$(cr instances_doctor); rc=$?
 case "$rc:$out" in "1:FAIL  instances"*" use the same port 6773"*) r=ok ;; *) r=bad ;; esac; ok "doctor: a port twice fails" "$r" ok
 rm -f "$cx/config/systemd/user/orca-pods-dup.service"
+printf 'PODS_PUBLISH=6772\n' >>"$cx/config/orca-pods/work.env"
+out=$(cr instances_doctor); rc=$?
+case "$rc:$out" in "1:FAIL  instances far work use the same port 6772"*"PODS_PUBLISH."*) r=ok ;; *) r=bad ;; esac
+ok "doctor: a published port of one instance is the port of another" "$r" ok
+printf 'PODS_PUBLISH="6772 6775"\n' >>"$cx/config/orca-pods/work.env"
+ok "port: published ports are taken" "$(cr free_port)" 6776
+sed -i '/^PODS_PUBLISH=/d' "$cx/config/orca-pods/work.env"
 out=$(cr 'doctor() { echo host; }; secrets_doctor() { :; }; for_instance() { echo "each $1 $3"; }; server_doctor() { echo single; }
   doctor_cmd')
 ok "doctor: several instances, the host once and each instance" "$out" "host
@@ -867,6 +976,27 @@ Files
   Secrets   none, PODS_SECRETS_DIR is not set, the server will not start"
 ok "status: files from the settings" "$(stat_of "$tmp/st" "$tmp/sec" | tail -n 2)" "  Data      $tmp/st/server
   Secrets   $tmp/sec"
+mkdir -p "$tmp/sec2/github" "$tmp/sec2/git" "$tmp/sec2/env" "$tmp/sec2/ca"
+: >"$tmp/sec2/github/a.token"; : >"$tmp/sec2/github/b.token"; : >"$tmp/sec2/github/notes.txt"
+: >"$tmp/sec2/git/git.internal.example.token"; : >"$tmp/sec2/git/git.internal.example.user"
+: >"$tmp/sec2/env/EXAMPLE_TOKEN"; : >"$tmp/sec2/ca/a.pem"; : >"$tmp/sec2/ca/b.crt"
+# install creates the folder of each kind and leaves existing ones alone.
+mkdir -p "$tmp/sec3/git"; : >"$tmp/sec3/git/kept.token"
+printf 'PODS_SECRETS_DIR="%s"\n' "$tmp/sec3" >"$tmp/sec3.env"
+PODS_SOURCED=1 PODS_CONFIG=$tmp/sec3.env sh -c '. ./op-server.sh; set +e
+  server_doctor() { :; }; write_unit() { :; }; systemctl() { :; }; pod() { :; }; git_setup() { :; }
+  loginctl() { :; }; install_next() { :; }; install_server' >"$tmp/sec3.out" 2>&1
+ok "install: a folder for each kind of secret" "$(ls "$tmp/sec3" | tr '\n' ' ')$(ls "$tmp/sec3/git")" "ca env git github kept.token"
+case "$(cat "$tmp/sec3.out")" in *"The server reads secrets from $tmp/sec3, one value per file:"*"git/<host>.token"*) r=ok ;; *) r=bad ;; esac
+ok "install: says what goes into the new folders" "$r" ok
+PODS_SOURCED=1 PODS_CONFIG=$tmp/sec3.env sh -c '. ./op-server.sh; set +e
+  server_doctor() { :; }; write_unit() { :; }; systemctl() { :; }; pod() { :; }; git_setup() { :; }
+  loginctl() { :; }; install_next() { :; }; install_server' >"$tmp/sec3.out" 2>&1
+ok "install again: no help when the folders exist" "$(grep -c 'The server reads secrets' "$tmp/sec3.out")" 0
+rm -rf "$tmp/sec3" "$tmp/sec3.env" "$tmp/sec3.out"
+ok "status: what the secrets folder holds, by kind" "$(stat_of "$tmp/st" "$tmp/sec2" | tail -n 1)" \
+  "  Secrets   $tmp/sec2 (github 2, git 1, env 1, ca 2)"
+rm -rf "$tmp/sec2"
 # Running: state first, a heading that says whether anything is newer, devices, files last.
 run_status() { # running Orca, latest Orca, image state, latest release
   O=$1 L=$2 I=$3 R=$4 PODS_SOURCED=1 PODS_SECRETS_DIR=/x sh -c '. ./op-server.sh; set +e; prog=op-server; VERSION=v0.4.0
@@ -1070,7 +1200,7 @@ done
 ok "spdx: header in every script" "$spdx_missing" ""
 
 if command -v shellcheck >/dev/null; then
-  shellcheck -x -S warning -e SC1091,SC2034 op-client.sh op-server.sh dev.sh build.sh test.sh sign-release.sh lib/common.sh tests/*.sh server/bin/[a-z]* image/bin/[a-z]*
+  shellcheck -x -S warning -e SC1091,SC2034 op-client.sh op-server.sh dev.sh build.sh test.sh sign-release.sh lib/common.sh tests/*.sh server/bin/[a-z]* server/lib/*.sh image/bin/[a-z]*
   ok "shellcheck" $? 0
 else
   echo "SKIP  shellcheck not installed"

@@ -94,6 +94,12 @@ cred() { printf 'protocol=https\nhost=%s\npath=%s\n\n' "$1" "$2" | git-credentia
 [ -z "$(cred example.com example-user/x.git)" ] || fail "another host got a token"
 [ -z "$(cred github.com ../etc/x)" ] || fail "path escape"
 pass "git picks the token by owner"
+[ "$(cred git.internal.example group/app.git | tr '\n' ' ')" = "username=oauth2 password=token-internal " ] || fail "token of another host"
+[ "$(cred GIT.internal.example group/app.git | sed -n 's/^password=//p')" = token-internal ] || fail "host name in capitals"
+[ "$(cred git.internal.example:8443 group/app.git | tr '\n' ' ')" = "username=example-user password=token-port " ] || fail "host with a port and its own user"
+[ -z "$(cred other.internal.example group/app.git)" ] || fail "a host without a token got one"
+[ -z "$(cred ../github/example-user group/app.git)" ] || fail "host escape"
+pass "git picks the token of another host"
 [ "$(git config --system credential.useHttpPath)" = true ] || fail "useHttpPath"
 [ "$(git config commit.gpgsign)" = false ] || fail "gpgsign"
 [ "$(git config --get url.https://github.com/.insteadOf | head -n 1)" != "" ] || fail "insteadOf"
@@ -106,6 +112,32 @@ pass "gitconfig"
 [ -z "$(git config --global --get-all credential.helper)" ] || fail "a credential helper of the host"
 [ "$(git config --get-all credential.helper | tail -n 1)" = /usr/local/bin/git-credential-pods ] || fail "credential helper"
 git config --get-all url.https://github.com/.insteadOf | grep -qx 'git@github.com:' || fail "HTTPS rewrite"
+for shell in "bash -lc" "bash -ic"; do
+  rewrite=$($shell 'git config --get-all url.https://git.internal.example/.insteadOf' 2>/dev/null | tr '\n' ' ')
+  [ "$rewrite" = "git@git.internal.example: ssh://git@git.internal.example/ " ] || fail "HTTPS rewrite of another host in $shell: $rewrite"
+  # Compared, never printed.
+  [ "$($shell 'printf %s "${EXAMPLE_TOKEN:-}"' 2>/dev/null)" = token-env ] || fail "variable from /secrets/env in $shell"
+  [ -z "$($shell 'printf %s "${lower_case:-}"' 2>/dev/null)" ] || fail "a lowercase name was exported in $shell"
+  case ":$($shell 'printf %s "$PATH"' 2>/dev/null):" in *:/nowhere:*) fail "/secrets/env changed PATH in $shell" ;; esac
+  [ "$($shell 'printf %s "$SSL_CERT_FILE $NODE_EXTRA_CA_CERTS $GIT_SSL_CAINFO"' 2>/dev/null)" = \
+    "$HOME/.local/state/orca-pods/ca-bundle.crt $HOME/.local/state/orca-pods/ca-bundle.crt $HOME/.local/state/orca-pods/ca-bundle.crt" ] \
+    || fail "CA variables in $shell"
+done
+# /proc/PID/environ holds what a process started with, so the running Orca shows what orca-serve exported.
+orca=$(pgrep -u dev -o -x orca-ide)
+tr '\0' '\n' <"/proc/$orca/environ" | grep -q '^EXAMPLE_TOKEN=' || fail "Orca lacks the variables"
+pass "secrets: HTTPS rewrite of other hosts and variables in every shell and in Orca"
+# An SSH remote without a token ends soon and says why, instead of waiting for the dropped port 22.
+start=$(date +%s)
+out=$(git ls-remote git@192.0.2.1:example-org/app.git 2>&1) && fail "SSH through the firewall"
+[ $(($(date +%s) - start)) -lt 40 ] || fail "SSH waited for the timeout"
+case "$out" in *"SSH to 192.0.2.1 failed. Put a token into the secrets folder on the host as git/192.0.2.1.token"*) ;; *) fail "SSH hint: $out" ;; esac
+pass "SSH remote without a token ends with a hint"
+bundle=$HOME/.local/state/orca-pods/ca-bundle.crt
+[ "$(grep -c 'BEGIN CERTIFICATE' "$bundle")" = $(($(grep -c 'BEGIN CERTIFICATE' /etc/ssl/certs/ca-certificates.crt) + 1)) ] \
+  || fail "the bundle holds the system CAs and the own one"
+openssl verify -CAfile "$bundle" /secrets/ca/example.pem >/dev/null || fail "the own CA in the bundle"
+pass "own CA bundled with the system ones"
 [ -z "$(git config --global --get-all url.git@github.com:.insteadOf)" ] || fail "the SSH rewrite of the host"
 git commit -q --allow-empty -m "identity from the host" && [ "$(git log -1 --format=%an)" = "Example User" ] \
   || fail "commit with the copied identity"
@@ -125,3 +157,20 @@ sed 's#/usr/bin/gh#/tmp/fake-gh#' "$(command -v gh)" >/tmp/gh-test
 cd /tmp
 [ "$(bash /tmp/gh-test pr list)" = token-default ] || fail "gh default"
 pass "gh picks the token"
+# glab: the token of the host of origin or of GITLAB_HOST, the host goes along.
+printf '#!/bin/sh\necho "$GITLAB_HOST $GITLAB_TOKEN"\n' >/tmp/fake-glab
+chmod +x /tmp/fake-glab
+sed 's#/usr/bin/glab#/tmp/fake-glab#' "$(command -v glab)" >/tmp/glab-test
+cd ~/proj
+for url in git@git.internal.example:group/app.git https://git.internal.example/group/app.git ssh://git@git.internal.example/group/app.git; do
+  git remote set-url origin "$url"
+  [ "$(bash /tmp/glab-test mr list)" = "git.internal.example token-internal" ] || fail "glab by origin $url"
+done
+git remote set-url origin https://git.internal.example:8443/group/app.git
+[ "$(bash /tmp/glab-test mr list)" = "git.internal.example:8443 token-port" ] || fail "glab by origin with a port"
+git remote set-url origin https://other.internal.example/group/app.git
+[ "$(bash /tmp/glab-test mr list)" = " " ] || fail "glab got a token for a host without one"
+[ "$(GITLAB_HOST=https://git.internal.example bash /tmp/glab-test mr list)" = "git.internal.example token-internal" ] || fail "glab by GITLAB_HOST"
+git remote set-url origin git@github.com:example-org/app.git
+cd /tmp
+pass "glab picks the token of the GitLab host"

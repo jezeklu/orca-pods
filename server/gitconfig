@@ -7,6 +7,9 @@
 	gpgsign = false
 [tag]
 	gpgsign = false
+[core]
+	# Tells why SSH failed instead of waiting for the timeout of the firewall.
+	sshCommand = /usr/local/bin/git-ssh-pods
 [credential]
 	helper =
 	helper = /usr/local/bin/git-credential-pods
