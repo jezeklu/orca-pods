@@ -209,6 +209,43 @@ case "$(PODS_SOURCED=1 sh -c '. ./op-server.sh; require_running() { :; }; root_e
   "pod exec --user dev orca-pods-server orca-pair ws://127.0.0.1:6769") r=ok ;; *) r=bad ;; esac
 ok "pair: Orca installed, codes requested" "$r" ok
 
+# put runs the commands meant for the server in a local folder that stands for /home/dev.
+mkdir -p "$tmp/put/home" "$tmp/put/src/proj/node_modules/x" "$tmp/put/src/proj/.next" "$tmp/put/src/proj/sub"
+echo a >"$tmp/put/src/proj/a.txt"; echo b >"$tmp/put/src/proj/sub/b.txt"
+touch "$tmp/put/src/proj/node_modules/x/i.js" "$tmp/put/src/proj/.next/c"
+echo e >"$tmp/put/src/one.env"
+put_run() {
+  PUT_HOME=$tmp/put/home PODS_SOURCED=1 sh -c '. ./op-server.sh; cd "${PUT_CWD:-.}"; require_running() { :; }
+    pod() { while [ "$1" != orca-pods-server ]; do shift; done; shift; (cd "$PUT_HOME" && "$@"); }
+    put_files "$@"' sh "$@" 2>&1
+  echo "rc=$?"
+}
+ok "put: folder with excludes" "$(put_run --exclude node_modules --exclude=.next "$tmp/put/src/proj")" \
+  "Copied $tmp/put/src/proj to /home/dev/projects/proj.
+rc=0"
+ok "put: excluded parts left out" "$(cd "$tmp/put/home/projects" && find proj | sort | tr '\n' ' ')" \
+  "proj proj/a.txt proj/sub proj/sub/b.txt "
+ok "put: a name already there is refused" "$(put_run "$tmp/put/src/proj/")" \
+  "/home/dev/projects/proj is already in the server, nothing copied. Pick another folder or remove it: sh shell
+rc=1"
+ok "put: file into a new folder" "$(put_run "$tmp/put/src/one.env" projects/proj/conf)" \
+  "Copied $tmp/put/src/one.env to /home/dev/projects/proj/conf/one.env.
+rc=0"
+ok "put: file content" "$(cat "$tmp/put/home/projects/proj/conf/one.env")" e
+ok "put: . takes the name of the folder" "$(PUT_CWD=$tmp/put/src/proj/sub put_run . other)" \
+  "Copied $tmp/put/src/proj/sub to /home/dev/other/sub.
+rc=0"
+ok "put: missing source" "$(put_run "$tmp/put/src/missing")" "$tmp/put/src/missing does not exist.
+rc=1"
+usage_line="Usage: sh put [--exclude PATTERN]... SOURCE [FOLDER in the server, default: projects]
+rc=1"
+ok "put: no source" "$(put_run)" "$usage_line"
+ok "put: unknown option" "$(put_run --force "$tmp/put/src/proj")" "$usage_line"
+ok "put: --exclude without a pattern" "$(put_run "$tmp/put/src/proj" --exclude)" "$usage_line"
+ok "put: three paths" "$(put_run a b c)" "$usage_line"
+ok "put: the root is refused" "$(put_run /)" "Copy a file or a folder, not /.
+rc=1"
+
 # doctor compares a fresh lookup with the firewall of the running server, status shows what it has.
 mkdir -p "$tmp/store/server"
 printf 'git.internal.example 10.0.0.9 443\n' >"$tmp/store/server/allow"
