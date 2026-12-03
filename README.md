@@ -11,10 +11,15 @@
 
 Isolated Orca ADE pods: GUI client and headless server in hardened containers, connected over Tailscale.
 
+> [!WARNING]
+> orca-pods is in early development and not backward compatible yet. Folder layout, settings and commands can change between releases. Read the release notes before you update.
+
 Two roles, one standalone script each:
 
 - **`op-client`:** a separate Orca instance in a rootless container that talks to the server only over Tailscale. It shares no state with the host or with a native Orca installation.
 - **`op-server`:** a headless Orca in a rootless container with your projects, coding agents and Tailscale. The host passes in only what you choose and never executes anything the container wrote. The image is built for Node.js projects, other languages come through mise, see [Node and other runtimes](#node-and-other-runtimes).
+
+The server is the core and works on its own: an Orca on the same machine connects to it on `127.0.0.1:6769`. The client is only needed to reach a server over Tailscale. It keeps that Orca, its terminals and its Tailscale in a container too, so the tailnet connection leads nowhere else on the desktop.
 
 > orca-pods is an independent project. It is not affiliated with or endorsed by the Orca authors and does not redistribute Orca: both roles download official releases and verify their checksums.
 
@@ -33,8 +38,38 @@ Rootless network namespace + firewall ── orca-pods-server container
                                                only the internal targets you list in PODS_ALLOW
 ```
 
+## Why
+
+Coding agents run as your user and try hard to finish the task they were given. orca-pods puts them, together with the projects, into a container whose limits do not depend on the settings, hooks or `AGENTS.md` of each agent harness, which differ from agent to agent.
+
+- **Files:** agents see the projects and the container home, nothing else of the machine that runs them, such as documents, photos or `~/.ssh`. The container user is not your host user either, see [What the containers get from the host](#what-the-containers-get-from-the-host).
+- **Secrets:** tokens and variables live in one read-only folder outside the repositories, easy to back up and never in git.
+- **No way out for a task:** no Docker or Podman socket of the host, no KVM for VMs, no host credentials. An agent looking for a way to deploy has nothing to escalate with.
+- **Containers for tests:** with `PODS_CONTAINERS=1`, Podman, Docker Compose and testcontainers work as in normal development, rootless inside the rootless server, so they lead no further than the server itself.
+- **Network:** a firewall outside the container's reach blocks the LAN, the VPN and the host, so agents cannot reach production or internal services you did not list.
+
+### Compared with
+
+A short overview from the documentation of each project, as of December 2026:
+
+| | orca-pods | [isx (incus-spawn)](https://github.com/Sanne/incus-spawn) | [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/) | [Claude Code sandbox](https://code.claude.com/docs/en/sandboxing) | [Dev containers](https://containers.dev) |
+|---|---|---|---|---|---|
+| Boundary | Rootless Podman container | Incus system container, or a KVM VM | microVM | bubblewrap or Seatbelt around shell commands, off by default. File tools, hooks and MCP servers run outside | Docker container defined by `devcontainer.json` in the repository |
+| Network | Host always blocked. LAN and VPN blocked except the `name:port` pairs you list, any address included. Outbound TCP 443 and UDP | Full internet by default, optionally proxy only or no network | Per-domain policy in a proxy on the host | Domain allowlist in a proxy on the host, empty at start | Open by default. The [reference container of Claude Code](https://code.claude.com/docs/en/devcontainer) adds a firewall inside the container |
+| Credentials | Read-only folder, agents can read them [ℹ️](#credentials-gap) | Stay on the host, a proxy adds them to outgoing requests | Stay in the host keychain, a proxy adds them to outgoing requests | Readable unless listed, `~/.ssh` included. Listed ones can be masked by the proxy | What you mount or pass in |
+| Containers inside | Rootless Podman, opt-in | Yes, full system | Own Docker daemon per sandbox | None, `docker` has to run outside the sandbox | Docker in Docker needs `privileged`, the alternative is the Docker socket of the host |
+| Projects | Live in the container, leave through git | Leave through git remotes, the host fetches commits | Mounted read-write by default, or cloned | On the host, written directly | Folder of the host mounted read-write |
+| Made for | Orca, local and remote over Tailscale | CLI agents | CLI agents | Claude Code | Any agent, in an editor with dev container support |
+
+The main trade-off: isx and Docker Sandboxes keep credentials out of reach of the agent, orca-pods does not yet. In return orca-pods blocks the host for everything in the container, and the LAN and the VPN except the targets you list, and needs nothing but rootless Podman from the distribution. The Claude Code sandbox is the kind of harness setting orca-pods does not want to depend on: it covers one agent, and only what you configure. Dev containers can come close to orca-pods, but their limits live in each repository, where anyone with write access, an agent included, can change them for the next rebuild.
+
+<a id="credentials-gap"></a>ℹ️ Credentials are a known gap. Agents can read every token in the secrets folder and send it out, see [Server security boundary](#server-security-boundary). A proxy like the one of isx or Docker Sandboxes may come later.
+
+Cloud sandboxes such as [E2B](https://e2b.dev) or [Daytona](https://www.daytona.io) run code that an application sends them through an SDK, not a workspace you work in.
+
 ## Contents
 
+- [Why](#why), [compared with](#compared-with)
 - [Quick start](#quick-start)
 - [Requirements](#requirements)
 - [What the containers get from the host](#what-the-containers-get-from-the-host)
