@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lukáš Ježek <https://github.com/jezeklu>
 # Prints one pairing code per address. The code is base64 JSON with a single endpoint field.
 #   orca-pair [--mobile] ws://address:port…
 set -euo pipefail

@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lukáš Ježek <https://github.com/jezeklu>
 # Isolated Orca client: starts Orca in a rootless container and undoes everything when it exits.
 # Run it with help for the commands.
 
@@ -323,6 +325,9 @@ Settings  $CONFIG
           PODS_AUDIO=1: share the microphone and speakers, see README
 Data      $STORE (image, Orca), the vault in PODS_VAULT_BASE
 More      https://github.com/jezeklu/orca-pods#readme
+
+Copyright (C) 2026 Lukáš Ježek. License AGPL-3.0-or-later, no warranty.
+Source: https://github.com/jezeklu/orca-pods
 USAGE
 }
 

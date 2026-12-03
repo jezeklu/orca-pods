@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lukáš Ježek <https://github.com/jezeklu>
 # Paired devices of the Orca server.
 #   orca-devices                     list them
 #   orca-devices remove <id>         revoke one

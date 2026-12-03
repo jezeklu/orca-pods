@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lukáš Ježek <https://github.com/jezeklu>
 # On the host, after reviewing the code of a tag: signs the release CI drafted for it and publishes it.
 # The key never leaves the host, so neither CI nor a container can release code to the hosts.
 #   git checkout v1.2.3 && ./sign-release.sh ~/.ssh/id_ed25519

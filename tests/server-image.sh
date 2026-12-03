@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lukáš Ježek <https://github.com/jezeklu>
 # Runs as root in a short container of the server image, see tests/server.sh.
 # Checks the parts for containers inside the server that need no running server.
 set -u

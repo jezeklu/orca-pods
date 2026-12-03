@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lukáš Ježek <https://github.com/jezeklu>
 # Picks the token by the repository in use: --repo first, then the repository of gh repo <command>,
 # then origin, then default.token.
 owner=""

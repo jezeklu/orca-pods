@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lukáš Ježek <https://github.com/jezeklu>
 # Server role on this machine: image, isolation tests and a real Orca in the container.
 #   tests/server.sh        everything
 #   tests/server.sh image  build the image only

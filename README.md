@@ -7,7 +7,7 @@
 [![Tailscale](https://img.shields.io/badge/network-Tailscale-242424?logo=tailscale&logoColor=white)](https://tailscale.com)
 [![Linux](https://img.shields.io/badge/platform-Linux-FCC624?logo=linux&logoColor=black)](#requirements)
 [![release](https://img.shields.io/github/v/release/jezeklu/orca-pods?label=release)](https://github.com/jezeklu/orca-pods/releases/latest)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue)](LICENSE)
 
 Isolated Orca ADE pods: GUI client and headless server in hardened containers, connected over Tailscale.
 
@@ -495,7 +495,7 @@ The private key stays on the maintainer's machine. CI builds a release but canno
 
 ## Tests
 
-Everything runs locally. GitHub Actions runs the unit and distribution tests on pull requests, and every test in `.github/workflows/tests.yml` every evening, before each release draft and on demand: per distribution a VM for the client, the server role and the server with containers inside, about an hour.
+Everything runs locally. GitHub Actions runs the unit and distribution tests and the CLA check on pull requests, and every test in `.github/workflows/tests.yml` every evening, before each release draft and on demand: per distribution a VM for the client, the server role and the server with containers inside, about an hour.
 
 ```sh
 ./test.sh              # unit tests, four distributions in containers, isolation tests on this machine
@@ -542,4 +542,6 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the commit format and tests, and [SEC
 
 ## License
 
-[MIT](LICENSE)
+Copyright 2026 Lukáš Ježek. orca-pods is licensed under the [GNU Affero General Public License v3.0 or later](LICENSE) (AGPL-3.0-or-later). Running it unchanged for your own use, at home or inside a company, comes with no obligations. Whoever modifies it and offers it to others as a service over a network must offer those users the source code of the modified version. Releases published before the switch to the AGPL remain under the MIT license.
+
+For a commercial license without the terms of the AGPL, [open an issue](https://github.com/jezeklu/orca-pods/issues) or contact the maintainer through the [GitHub profile](https://github.com/jezeklu). Contributions are accepted under the [Contributor License Agreement](CLA.md).

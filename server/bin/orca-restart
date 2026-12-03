@@ -1,3 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lukáš Ježek <https://github.com/jezeklu>
 # Ends serve in any phase, orca-serve starts it again. Terminals survive, they run in their own daemon.
 pkill --ns $$ --nslist pid -TERM -f 'serve-supervisor' || pkill --ns $$ --nslist pid -TERM -f -- '--no-sandbox serve' || true

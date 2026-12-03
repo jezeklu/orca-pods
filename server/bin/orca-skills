@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lukáš Ježek <https://github.com/jezeklu>
 # Orca skills of the installed Orca version, for every coding agent Orca detects in the container.
 # The first run installs the defaults. Later runs only update the skills that are there, so a skill
 # removed in Orca stays removed, and more can be added from Orca, with this server as the target.

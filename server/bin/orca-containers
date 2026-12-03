@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lukáš Ježek <https://github.com/jezeklu>
 # Docker API of the Podman of dev for testcontainers and devcontainers, on a unix socket only.
 # They connect to the socket and start nothing, so it runs from the start of the server.
 # Until orca-server-init has written the marker, the podman wrapper fails and the loop tries again.

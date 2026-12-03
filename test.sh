@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lukáš Ježek <https://github.com/jezeklu>
 # All local tests, no GitHub Actions needed. Run only code you have reviewed.
 #   ./test.sh            unit tests, distributions in containers, isolation tests on this machine
 #   ./test.sh unit       unit tests only, also run in a container without Podman

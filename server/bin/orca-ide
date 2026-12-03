@@ -1,2 +1,4 @@
 #!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lukáš Ježek <https://github.com/jezeklu>
 exec "$HOME/.local/share/orca-server/current/resources/bin/orca-ide" "$@"
