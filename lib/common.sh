@@ -27,7 +27,7 @@ case "$INSTANCE" in
   ""|*[!a-z0-9-]*|-*|secrets) echo "Invalid instance name '$INSTANCE', use lowercase letters, digits and dashes." >&2; exit 1 ;;
 esac
 
-IMAGE="${PODS_IMAGE:-docker.io/jezeklu/orca-pods:$ROLE}"
+IMAGE="${PODS_IMAGE:-docker.io/jezeklu/orca-pods:$ROLE-latest}"
 PULL="${PODS_PULL:-1}"
 STORE="${PODS_STORE:-${XDG_DATA_HOME:-$HOME/.local/share}/orca-pods}/$INSTANCE"
 # Must stay under /run/user, pasta cannot open a runroot from /home under SELinux.
