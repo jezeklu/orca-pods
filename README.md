@@ -239,6 +239,7 @@ op-server install      # image, Orca, start at boot, no root
 op-server login        # Tailscale with tag:orca-server
 op-server pair         # pairing codes for 127.0.0.1 and for the tailnet
 op-server shell        # a shell as dev in the running server, or: op-server shell -- <command>
+op-server put ~/x      # copy a file or folder of the host into /home/dev/projects
 ```
 
 A local Orca on the same host pairs with the `127.0.0.1` code. Orca warns that the link points back to this device; turn on its option for an SSH tunnel, because the port is forwarded into the container in the same way. Remote clients and phones use the tailnet code.
@@ -342,6 +343,13 @@ orca project setup-clone --project github:<owner>/<repo> \
 ```
 
 `orca host list` shows every target Orca can clone to, including the server. Use HTTPS URLs, SSH remotes are rewritten to HTTPS in the container anyway. Install dependencies from a terminal of that project in Orca, which runs in the container.
+
+**Copy files from the host.** `op-server put` copies a file or folder of the host into the running server. tar unpacks it in the container as `dev`, so `dev` owns the copy and the host never writes into the home of the container. The target folder is relative to `/home/dev`, `projects` by default, and is created when missing. A name that is already there is refused, nothing is replaced or deleted. `--exclude` takes a tar pattern and can repeat:
+
+```sh
+op-server put --exclude node_modules --exclude .next ~/work/my-app  # /home/dev/projects/my-app
+op-server -i work put ./.env.local projects/my-app                   # a file into an existing project
+```
 
 **Dev servers in the browser of the host.** `PODS_PUBLISH="3000 5173"` publishes these ports of the container on the same ports of `127.0.0.1` of the host, never on another address. The server in the container must listen on `0.0.0.0`, not on `127.0.0.1`, for example `next dev -H 0.0.0.0` or `vite --host 0.0.0.0`. Any process of any user on the host can open these ports, as with every port on `127.0.0.1`.
 

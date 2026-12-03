@@ -227,6 +227,16 @@ echo "OK    fixed machine id, a new image does not leave a foreign Orca lock"
 ./op-server.sh restart >/dev/null
 [ "$(./op-server.sh shell -- sh -c 'id -u; pwd' </dev/null | tr '\n' ' ')" = "30100 /home/dev " ] || { echo "FAIL  shell"; exit 1; }
 echo "OK    shell as dev in the server"
+put_src=$(mktemp -d)
+mkdir -p "$put_src/put-proj/node_modules"
+echo a >"$put_src/put-proj/a.txt"; touch "$put_src/put-proj/node_modules/x.js"
+./op-server.sh put --exclude node_modules "$put_src/put-proj" >/dev/null </dev/null
+[ "$(./op-server.sh shell -- sh -c 'stat -c %u projects/put-proj/a.txt; test -e projects/put-proj/node_modules || echo excluded' </dev/null | tr '\n' ' ')" = "30100 excluded " ] \
+  || { echo "FAIL  put"; exit 1; }
+if ./op-server.sh put "$put_src/put-proj" >/dev/null 2>&1 </dev/null; then echo "FAIL  put replaced a folder"; exit 1; fi
+./op-server.sh shell -- rm -rf projects/put-proj </dev/null
+rm -rf "$put_src"
+echo "OK    put copies as dev, leaves out excludes, keeps what is there"
 [ "$(pod container inspect --format '{{.State.Running}}' orca-pods-server)" = true ] || { echo "FAIL  restart"; exit 1; }
 echo "OK    restart"
 # A chmod in the secrets folder takes the access of the server away, doctor names it, restart grants it again.

@@ -952,6 +952,82 @@ server_shell() { # [-- command]
   pod exec "$tty" --user dev --workdir /home/dev orca-pods-server "$@"
 }
 
+put_usage() {
+  echo "Usage: $prog put [--exclude PATTERN]... SOURCE [FOLDER in the server, default: projects]" >&2
+  exit 1
+}
+
+# Run in the server as dev, from /home/dev: $1 is the target folder, $2 the copied name.
+PUT_CHECK='if [ -e "$1/$2" ] || [ -L "$1/$2" ]; then exit 3; fi'
+PUT_EXTRACT='mkdir -p -- "$1" && exec tar x -C "$1"'
+
+# Copies a file or folder of the host into the server. tar unpacks it there as dev, so dev
+# owns everything and the host never writes into the home of the container, where a symlink
+# planted by the container could lead its writes elsewhere.
+put_files() { # [--exclude PATTERN]... SOURCE [FOLDER]
+  source=""; target=""
+  # The excludes stay in "$@" as tar options, the paths go to variables.
+  left=$#
+  while [ "$left" -gt 0 ]; do
+    arg=$1; shift; left=$((left - 1))
+    case "$arg" in
+      --exclude=?*) set -- "$@" "$arg" ;;
+      --exclude)
+        [ "$left" -gt 0 ] && [ -n "$1" ] || put_usage
+        set -- "$@" "--exclude=$1"; shift; left=$((left - 1)) ;;
+      -*) put_usage ;;
+      *)
+        if [ -z "$source" ]; then source=$arg
+        elif [ -z "$target" ]; then target=$arg
+        else put_usage
+        fi ;;
+    esac
+  done
+  [ -n "$source" ] || put_usage
+  [ -n "$target" ] || target=projects
+  if [ ! -e "$source" ]; then
+    echo "$source does not exist." >&2
+    exit 1
+  fi
+  # The absolute path gives a real name to ".", "..", "dir/" and symlinks.
+  src=$(readlink -f -- "$source")
+  name=${src##*/}
+  if [ -z "$name" ]; then
+    echo "Copy a file or a folder, not /." >&2
+    exit 1
+  fi
+  case "$target" in
+    /*) shown="$target/$name" ;;
+    *) shown="/home/dev/$target/$name" ;;
+  esac
+  require_running
+  rc=0
+  pod exec --user dev --workdir /home/dev orca-pods-server sh -c "$PUT_CHECK" sh "$target" "$name" || rc=$?
+  if [ "$rc" -eq 3 ]; then
+    echo "$shown is already in the server, nothing copied. Pick another folder or remove it: $prog shell" >&2
+    exit 1
+  elif [ "$rc" -ne 0 ]; then
+    echo "Could not check $shown in the server." >&2
+    exit 1
+  fi
+  # POSIX sh has no pipefail, so the exit code of tar on the host goes through a file.
+  status=$(mktemp)
+  rc=0
+  { tar_rc=0; tar c -C "${src%/*}/" "$@" -- "$name" || tar_rc=$?; echo "$tar_rc" >"$status"; } \
+    | pod exec -i --user dev --workdir /home/dev orca-pods-server sh -c "$PUT_EXTRACT" sh "$target" || rc=$?
+  tar_rc=$(cat "$status")
+  rm -f "$status"
+  if [ "$tar_rc" != 0 ]; then
+    echo "Could not read all of $src, $shown may be incomplete." >&2
+    exit 1
+  fi
+  if [ "$rc" -ne 0 ]; then
+    echo "Could not write $shown in the server, it may be incomplete." >&2
+    exit 1
+  fi
+  echo "Copied $src to $shown."
+}
+
 orca_update() {
   require_running
   case "${1:-}" in
@@ -1578,6 +1654,10 @@ Running
                       Tailscale, Orca versions, paired devices.
                       Without -i every installed instance.
   shell [-- CMD]      A shell as dev in the running server, or run CMD there.
+  put [--exclude PATTERN]... SOURCE [FOLDER]
+                      Copy a file or folder of the host into FOLDER of the running
+                      server, relative to /home/dev, projects by default. dev owns
+                      the copy. Refuses a name that is already there.
 
 Devices
   pair [--mobile]     Print pairing codes for the local port and Tailscale.
@@ -1863,7 +1943,7 @@ main() {
     doctor) doctor_cmd; return ;;
     packages|self-update|version|create|instances|rename-instance)
       [ -z "$SELECTED" ] || { echo "$1 takes no -i, it is not about one instance." >&2; exit 1; } ;;
-    install|uninstall|start|stop|cleanup|restart|status|login|shell|pair|unpair|rename-device|update|orca-update|test)
+    install|uninstall|start|stop|cleanup|restart|status|login|shell|put|pair|unpair|rename-device|update|orca-update|test)
       require_default "$1" ;;
   esac
   [ "${1:-}" != packages ] || { packages_cmd "$SERVER_PACKAGES"; return; }
@@ -1881,6 +1961,7 @@ main() {
     status) show_status ;;
     login) tailscale_login ;;
     shell) shift; server_shell "$@" ;;
+    put) shift; put_files "$@" ;;
     pair) shift; pairing "$@" ;;
     unpair) shift; unpair "$@" ;;
     rename-device) shift; rename_device "$@" ;;
