@@ -976,6 +976,21 @@ Files
   Secrets   none, PODS_SECRETS_DIR is not set, the server will not start"
 ok "status: files from the settings" "$(stat_of "$tmp/st" "$tmp/sec" | tail -n 2)" "  Data      $tmp/st/server
   Secrets   $tmp/sec"
+mkdir -p "$tmp/sec2/github" "$tmp/sec2/git" "$tmp/sec2/env" "$tmp/sec2/ca"
+: >"$tmp/sec2/github/a.token"; : >"$tmp/sec2/github/b.token"; : >"$tmp/sec2/github/notes.txt"
+: >"$tmp/sec2/git/git.internal.example.token"; : >"$tmp/sec2/git/git.internal.example.user"
+: >"$tmp/sec2/env/EXAMPLE_TOKEN"; : >"$tmp/sec2/ca/a.pem"; : >"$tmp/sec2/ca/b.crt"
+# install creates the folder of each kind and leaves existing ones alone.
+mkdir -p "$tmp/sec3/git"; : >"$tmp/sec3/git/kept.token"
+printf 'PODS_SECRETS_DIR="%s"\n' "$tmp/sec3" >"$tmp/sec3.env"
+PODS_SOURCED=1 PODS_CONFIG=$tmp/sec3.env sh -c '. ./op-server.sh; set +e
+  server_doctor() { :; }; write_unit() { :; }; systemctl() { :; }; pod() { :; }; git_setup() { :; }
+  loginctl() { :; }; install_next() { :; }; install_server' >/dev/null 2>&1
+ok "install: a folder for each kind of secret" "$(ls "$tmp/sec3" | tr '\n' ' ')$(ls "$tmp/sec3/git")" "ca env git github kept.token"
+rm -rf "$tmp/sec3" "$tmp/sec3.env"
+ok "status: what the secrets folder holds, by kind" "$(stat_of "$tmp/st" "$tmp/sec2" | tail -n 1)" \
+  "  Secrets   $tmp/sec2 (github 2, git 1, env 1, ca 2)"
+rm -rf "$tmp/sec2"
 # Running: state first, a heading that says whether anything is newer, devices, files last.
 run_status() { # running Orca, latest Orca, image state, latest release
   O=$1 L=$2 I=$3 R=$4 PODS_SOURCED=1 PODS_SECRETS_DIR=/x sh -c '. ./op-server.sh; set +e; prog=op-server; VERSION=v0.4.0

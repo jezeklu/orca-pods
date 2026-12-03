@@ -244,6 +244,17 @@ Without the file, `install` creates it with `PODS_SECRETS_DIR` only. Later chang
 | `PODS_PULL` | `1` | `0` starts with the local image without pulling a new one. |
 | `PODS_STORE` | `~/.local/share/orca-pods` | Where instance data lives, one subfolder per instance. |
 
+**The secrets folder.** The server reads only these folders in `PODS_SECRETS_DIR`, under fixed names. `install` creates them empty, and `status` counts what each holds:
+
+| Folder | What goes in | Takes effect | See |
+|---|---|---|---|
+| `github/` | `<owner>.token`, a GitHub token per user or organization, `default.token` for `gh` | Right away | [Git and GitHub](#git-and-github) |
+| `git/` | `<host>.token`, a token per other git host such as GitLab, optional `<host>.user` | Right away, the HTTPS rewrite of SSH remotes in the next shell | [Other git hosts](#git-and-github) |
+| `env/` | `<NAME>`, a value that becomes the variable `NAME` in every shell and in Orca | In the next shell | [Internal services](#internal-services) |
+| `ca/` | `*.pem` or `*.crt`, certificate authorities of internal services | At the next start | [Internal services](#internal-services) |
+
+Each file holds the bare value, a token on one line or a PEM certificate. Anything else in the folder is ignored by the server but readable in the container.
+
 Besides `PODS_SECRETS_DIR`, the container gets nothing from the host. `install` copies the git settings you pick, see [Git and GitHub](#git-and-github). Skills are not shared with the host, see [Skills](#skills) and [What the containers get from the host](#what-the-containers-get-from-the-host).
 
 **Several instances.** Each instance has its own store, image, network namespace, firewall, secrets folder and systemd unit, for example one for personal and one for work projects. `create` writes the settings `~/.config/orca-pods/<instance>.env` with the first free port from 6769 up and its own secrets folder, then installs it. `-i <instance>` before a command picks the instance:

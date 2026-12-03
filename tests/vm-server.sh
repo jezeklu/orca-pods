@@ -25,6 +25,7 @@ CFG
 export PODS_CONFIG="$cfg"
 ./op-server.sh install
 [ "$(systemctl --user is-enabled orca-pods-server-test.service)" = enabled ]
+for kind in github git env ca; do [ -d "$sec/$kind" ]; done
 [ "$(systemctl --user is-active orca-pods-server-test.service)" = active ]
 grep -qx 'KillMode=mixed' "$HOME/.config/systemd/user/orca-pods-server-test.service"
 systemctl --user stop orca-pods-server-test.service

@@ -770,7 +770,7 @@ status_files() {
   if [ -f "$CONFIG" ]; then status_row Settings "$CONFIG"; else status_row Settings "$CONFIG, missing"; fi
   if [ -n "${PODS_STORE:-}" ]; then status_row Data "$STORE"; else status_row Data "$STORE, the default"; fi
   if [ -n "$SECRETS" ]; then
-    status_row Secrets "$SECRETS"
+    status_row Secrets "$SECRETS$(secrets_summary)"
   else
     status_row Secrets "none, PODS_SECRETS_DIR is not set, the server will not start"
   fi
@@ -830,6 +830,23 @@ allow_doctor() {
       echo "OK    PODS_ALLOW: $target at $now"
     fi
   done
+}
+
+# How many secrets of each kind the folder holds, names and values stay out. Empty when the folder
+# cannot be read.
+secrets_summary() {
+  [ -d "$SECRETS" ] && [ -r "$SECRETS" ] || return 0
+  echo " (github $(count_files "$SECRETS"/github/*.token), git $(count_files "$SECRETS"/git/*.token)," \
+    "env $(count_files "$SECRETS"/env/*), ca $(count_files "$SECRETS"/ca/*.pem "$SECRETS"/ca/*.crt))"
+}
+
+# A pattern without a match stays as it is, so only existing files count.
+count_files() { # file...
+  n=0
+  for file in "$@"; do
+    [ ! -f "$file" ] || n=$((n + 1))
+  done
+  echo "$n"
 }
 
 status_row() { # label text
@@ -1181,6 +1198,10 @@ install_server() {
   fi
   [ -d "$SECRETS" ] || { mkdir -p "$SECRETS"; chmod 700 "$SECRETS"; }
   check_secrets || exit 1
+  # Empty folders for each kind of secret, so the folder shows where each goes. See the README.
+  for kind in github git env ca; do
+    [ -e "$SECRETS/$kind" ] || mkdir "$SECRETS/$kind"
+  done
   write_unit
   systemctl --user daemon-reload
   systemctl --user enable "orca-pods-$INSTANCE.service"
