@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lukáš Ježek <https://github.com/jezeklu>
 # Healthchecks of nested containers. Podman schedules them with systemd timers, and the server has
 # no systemd, so a container stayed "starting" for ever and docker compose waited on
 # depends_on: condition: service_healthy. Each check runs one interval after the container is

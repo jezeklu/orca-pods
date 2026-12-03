@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lukáš Ježek <https://github.com/jezeklu>
 # Bundles the certificate authorities in /secrets/ca (*.pem, *.crt) with those of the system, for
 # internal services with certificates of their own CA. The root file system is read-only, so the
 # bundle goes into the home and secrets-env.sh points the TLS variables at it. Runs as dev at every

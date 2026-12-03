@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lukáš Ježek <https://github.com/jezeklu>
 # Gives glab the token git uses for the GitLab host, /secrets/git/<host>.token: the host of
 # GITLAB_HOST when set, else the host of origin. glab sends a token from the environment only to
 # GITLAB_HOST, so both are set together.

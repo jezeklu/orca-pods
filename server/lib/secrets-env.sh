@@ -1,4 +1,6 @@
 # shellcheck shell=sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lukáš Ježek <https://github.com/jezeklu>
 # Settings from the secrets folder, sourced by login and interactive shells and by orca-serve, so
 # Orca, its terminals and the agents get the same. Read at every shell: a new or renewed value
 # needs no restart. Values are never printed.

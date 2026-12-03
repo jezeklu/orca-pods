@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lukáš Ježek <https://github.com/jezeklu>
 # SSH for git. The firewall drops port 22 unless PODS_ALLOW lists it, and ssh would wait minutes for
 # the timeout. A host with a token in the secrets folder never gets here, its remotes go over HTTPS.
 # git calls: git-ssh-pods [options] [user@]host command
