@@ -59,16 +59,20 @@ image_url() {
 inner='
 set -eux
 cd repo
-# The client packages include those of the server.
-cmd=$(sh op-client.sh packages)
+# Both roles: the client adds gocryptfs, the server git and systemd, and not every image has git.
+client=$(sh op-client.sh packages)
+server=$(sh op-server.sh packages)
 . /etc/os-release
 echo "$PRETTY_NAME, kernel $(uname -r), SELinux: $(getenforce 2>/dev/null || echo no)"
 echo "$(nproc) CPUs, $(free -g | awk '\''/^Mem:/ { print $2 }'\'')G memory, disk: $(df -h / | awk '\''NR == 2 { print $2 }'\'')"
 case "$ID" in
   # A new kernel would drop the modules of the running one, the bridge needs them.
-  arch) sudo pacman -Syu --noconfirm --ignore linux >/dev/null; eval "$cmd --noconfirm python" >/dev/null ;;
-  fedora) eval "$cmd python3 -y" ;;
-  *) sudo apt-get -qq update; eval "$cmd python3 -y" ;;
+  arch)
+    sudo pacman -Syu --noconfirm --ignore linux >/dev/null
+    eval "$client --noconfirm python" >/dev/null
+    eval "$server --noconfirm" >/dev/null ;;
+  fedora) eval "$client python3 -y"; eval "$server -y" ;;
+  *) sudo apt-get -qq update; eval "$client python3 -y"; eval "$server -y" ;;
 esac
 grep -q "^$(id -un):" /etc/subuid ||
   sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 "$(id -un)"
