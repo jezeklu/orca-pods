@@ -1,0 +1,9 @@
+# Orca runs the archive script before it deletes a worktree. ./test.sh server and dev.sh leave
+# files of mapped users in .local, which only podman unshare can remove. Without this the
+# deletion stops halfway: Git forgets the worktree, but the folder stays.
+scripts:
+  archive: |
+    : "${ORCA_WORKTREE_PATH:?}"
+    if [ -d "$ORCA_WORKTREE_PATH/.local" ]; then
+      podman unshare rm -rf "$ORCA_WORKTREE_PATH/.local"
+    fi
