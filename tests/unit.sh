@@ -164,7 +164,7 @@ allow_run() { # PODS_ALLOW function
 ok "allow: lookup" "$(allow_run 'git.internal.example:443 10.1.2.3:22 missing.internal.example:443' resolve_allow 2>/dev/null | tr '\n' ' ')" \
   "git.internal.example 10.0.0.5 443 10.1.2.3 10.1.2.3 22 "
 ok "allow: warning for a missing name" "$(allow_run 'missing.internal.example:443' resolve_allow 2>&1)" \
-  "WARNING: cannot resolve missing.internal.example, missing.internal.example:443 stays blocked until the next start."
+  "WARNING: cannot resolve missing.internal.example, missing.internal.example:443 stays blocked until a refresh or start finds it."
 ok "allow: one --add-host per name, none for an address" \
   "$(allow_run '' 'allowed_hosts "git.internal.example 10.0.0.5 443
 git.internal.example 10.0.0.5 22
@@ -251,12 +251,159 @@ mkdir -p "$tmp/store/server"
 printf 'git.internal.example 10.0.0.9 443\n' >"$tmp/store/server/allow"
 ok "allow: doctor sees a changed address" \
   "$(allow_run 'git.internal.example:443 missing.internal.example:443 10.1.2.3:22' 'instance_running() { :; }; allow_doctor' | tr '\n' '|')" \
-  "WARNING: PODS_ALLOW: git.internal.example:443 is now 10.0.0.5, the firewall has 10.0.0.9. Restart: sh restart|WARNING: PODS_ALLOW: missing.internal.example does not resolve on this host, missing.internal.example:443 stays blocked.|WARNING: PODS_ALLOW: 10.1.2.3:22 is now 10.1.2.3, the firewall has no address for it. Restart: sh restart|"
+  "WARNING: PODS_ALLOW: git.internal.example:443 is now 10.0.0.5, the firewall has 10.0.0.9. Run: sh refresh|WARNING: PODS_ALLOW: missing.internal.example does not resolve on this host, missing.internal.example:443 stays blocked.|WARNING: PODS_ALLOW: 10.1.2.3:22 is now 10.1.2.3, the firewall has no address for it. Run: sh refresh|"
 ok "allow: doctor of a stopped server only resolves" \
   "$(allow_run 'git.internal.example:443' 'instance_running() { return 1; }; allow_doctor')" "OK    PODS_ALLOW: git.internal.example:443 at 10.0.0.5"
 ok "network: status" "$(PODS_PUBLISH='3000 5173' allow_run 'git.internal.example:443 missing.internal.example:443' status_network | tr '\n' '|')" \
-  "|Network|  Published 127.0.0.1:3000, 127.0.0.1:5173|  Allowed   git.internal.example:443 at 10.0.0.9|  Blocked   missing.internal.example:443, not resolved at start: sh restart|"
+  "|Network|  Published 127.0.0.1:3000, 127.0.0.1:5173|  Allowed   git.internal.example:443 at 10.0.0.9|  Blocked   missing.internal.example:443, did not resolve or was refused: sh refresh|"
+ok "allow: doctor and status name an entry that is gone from PODS_ALLOW" \
+  "$(allow_run '' 'instance_running() { :; }; allow_doctor; status_network' | tr '\n' '|')" \
+  "WARNING: PODS_ALLOW no longer lists git.internal.example:443, the firewall still has it. Run: sh refresh||Network|  Allowed   git.internal.example:443, no longer in PODS_ALLOW, close it: sh refresh|"
+printf 'gone.internal.example 10.0.0.9 443\n' >"$tmp/store/server/allow"
+ok "allow: doctor sees a name that stopped resolving" "$(allow_run 'gone.internal.example:443' 'instance_running() { :; }; allow_doctor')" \
+  "WARNING: PODS_ALLOW: gone.internal.example no longer resolves on this host, the firewall still has 10.0.0.9 for gone.internal.example:443. Run: sh refresh"
+ok "allow: doctor does not advise a refresh for a refused address" "$(allow_run '127.0.0.1:443' 'removed_targets() { :; }; instance_running() { :; }; allow_doctor')" \
+  "WARNING: PODS_ALLOW: 127.0.0.1:443 is 127.0.0.1, the host, a local address or the container network, which stays closed."
+
+# refresh on a running server: what reaches nft, /etc/hosts and the store. DNS is a file here.
+rf=$tmp/refresh; mkdir -p "$rf/run/x" "$tmp/store/server"
+rf_hosts="127.0.0.1	localhost localhost.localdomain
+10.9.9.9	other.example git.internal.example
+10.89.0.3	orca-pods-server"
+refresh() { # PODS_ALLOW [code after the stubs]
+  : >"$rf/log"
+  PODS_SOURCED=1 PODS_ALLOW=$1 R=$rf sh -c '. ./op-server.sh; set +e
+    RUNROOT=$R/run
+    getent() { awk -v n="$2" "\$1 == n { print \$2, \"STREAM\" }" "$R/dns"; }
+    host_addresses() { cat "$R/own"; }
+    ip() { :; }
+    running() { [ ! -e "$R/stopped" ]; }
+    load_fw() { echo load >>"$R/log"; cat >"$R/new"; [ ! -e "$R/broken" ] || return 1; mv "$R/new" "$R/fw"; }
+    pod() {
+      case "$*" in
+        *HostsPath*) echo "$R/run/x/hosts" ;;
+        *Config.Env*) echo "[PATH=/usr/bin]" ;;
+        "network inspect"*) echo "\"subnet\": \"10.89.0.0/24\"" ;;
+        "unshare cat"*) shift; "$@" ;;
+        "unshare sh"*) echo hosts >>"$R/log"; shift; "$@" ;;
+        *) echo "unexpected: pod $*" >>"$R/log" ;;
+      esac
+    }
+    '"${2:-}"'
+    refresh_allow' 2>&1
+}
+rf_log() { tr '\n' ' ' <"$rf/log"; }
+rf_allow() { tr '\n' '|' <"$tmp/store/server/allow"; }
+rf_pairs() { sed -n 's/.*tcp dport { \(.*\) } accept/\1/p' "$rf/fw"; }
+echo 192.168.1.20 >"$rf/own"; : >"$rf/dns"
+printf '%s\n' "$rf_hosts" >"$rf/run/x/hosts"
+inode=$(stat -c %i "$rf/run/x/hosts")
+git_two='git.internal.example:443 git.internal.example:22 10.1.2.3:5432'
+refresh "$git_two" >/dev/null
+ok "refresh: without the VPN only the literal address is open" "$(rf_pairs):$(rf_allow)" "10.1.2.3 . 5432:10.1.2.3 10.1.2.3 5432|"
+ok "refresh: no change" "$(refresh "$git_two" | tail -n 1):$(rf_log)" "PODS_ALLOW: no change.:"
+echo 'git.internal.example 10.0.0.5' >"$rf/dns"
+out=$(refresh "$git_two"); rc=$?
+ok "refresh: a new name opens all its ports" "$rc:$(rf_pairs)" "0:10.0.0.5 . 443, 10.0.0.5 . 22, 10.1.2.3 . 5432"
+ok "refresh: says what it opened" "$(printf '%s\n' "$out" | tr '\n' '|')" \
+  "Opened git.internal.example:443 at 10.0.0.5|Opened git.internal.example:22 at 10.0.0.5|PODS_ALLOW: firewall updated, the server kept running.|"
+ok "refresh: /etc/hosts gets the name once, other entries stay" "$(cat "$rf/run/x/hosts")" "10.0.0.5	git.internal.example
+127.0.0.1	localhost localhost.localdomain
+10.9.9.9	other.example
+10.89.0.3	orca-pods-server"
+ok "refresh: /etc/hosts is written in place" "$(stat -c %i "$rf/run/x/hosts")" "$inode"
+ok "refresh: unchanged again" "$(refresh "$git_two" | tail -n 1):$(rf_log)" "PODS_ALLOW: no change.:"
+printf 'git.internal.example 10.0.0.%s\n' 8 5 >"$rf/dns"
+ok "refresh: another order of the same addresses is no change" "$(refresh "$git_two" | tail -n 1):$(rf_log)" "PODS_ALLOW: no change.:"
+echo 'git.internal.example 10.0.0.6' >"$rf/dns"
+refresh "$git_two" >/dev/null
+ok "refresh: changed address" "$(rf_pairs):$(grep git "$rf/run/x/hosts")" "10.0.0.6 . 443, 10.0.0.6 . 22, 10.1.2.3 . 5432:10.0.0.6	git.internal.example"
+echo 10.7.0.2 >>"$rf/own"
+refresh "$git_two" >/dev/null
+ok "refresh: a new address of the host reloads the firewall, /etc/hosts stays" "$(rf_log):$(grep -c 'ip daddr { 192.168.1.20, 10.7.0.2 } drop' "$rf/fw")" "load :1"
+echo 'git.internal.example 10.0.0.7' >"$rf/dns"; touch "$rf/broken"
+before="$(rf_allow)$(cat "$rf/fw" "$rf/run/x/hosts")"
+out=$(refresh "$git_two"); rc=$?
+ok "refresh: a failed load keeps rules, /etc/hosts and state" "$rc:$out:$(rf_log)" "1:The new firewall did not load, the old rules stay.:load "
+ok "refresh: nothing else changed after a failed load" "$(rf_allow)$(cat "$rf/fw" "$rf/run/x/hosts")" "$before"
+rm "$rf/broken"
+out=$(refresh "$git_two" 'update_hosts() { return 1; }'); rc=$?
+ok "refresh: a failed /etc/hosts is an error" "$rc:$(rf_allow | grep -c 10.0.0.7)" "1:0"
+refresh "$git_two" >/dev/null
+ok "refresh: the next one finishes the job" "$(rf_log):$(rf_allow | grep -c 10.0.0.7)" "load hosts :1"
+echo 'db.internal.example 127.0.0.1' >>"$rf/dns"
+out=$(refresh "$git_two db.internal.example:5432"); rc=$?
+ok "refresh: a refused address warns, the rest works" "$rc:$(printf '%s\n' "$out" | head -n 1):$(rf_pairs)" \
+  "0:WARNING: PODS_ALLOW: db.internal.example:5432 is 127.0.0.1, the host, a local address or the container network, which stays closed.:10.0.0.7 . 443, 10.0.0.7 . 22, 10.1.2.3 . 5432"
+echo 10.0.0.7 >>"$rf/own"
+refresh "$git_two" >/dev/null
+ok "refresh: a target that became the host is closed" "$(rf_pairs)" "10.1.2.3 . 5432"
+echo 192.168.1.20 >"$rf/own"; refresh "$git_two" >/dev/null
+: >"$rf/dns"
+out=$(refresh "$git_two"); rc=$?
+ok "refresh: a lost name is closed" "$rc:$(rf_pairs):$(grep -c git "$rf/run/x/hosts"):$(printf '%s\n' "$out" | grep -c '^Closed git')" "0:10.1.2.3 . 5432:0:2"
+echo 'git.internal.example 10.0.0.5' >"$rf/dns"; refresh "$git_two" >/dev/null; refresh '' >/dev/null
+ok "refresh: entries gone from PODS_ALLOW are closed" "$(rf_pairs):$(rf_allow):$(cat "$rf/run/x/hosts")" "::127.0.0.1	localhost localhost.localdomain
+10.9.9.9	other.example
+10.89.0.3	orca-pods-server"
+refresh "$git_two" 'ip() { return 1; }' >/dev/null
+ok "refresh: unreadable host addresses change nothing" "$?:$(rf_log)" "1:"
+( PODS_CONTAINERS=1; export PODS_CONTAINERS; refresh "$git_two" ) >/dev/null
+ok "refresh: a changed PODS_CONTAINERS does not open port 80" "$(grep -c 'dport 80 ' "$rf/fw")" 0
+touch "$rf/stopped"
+out=$(refresh "$git_two"); rc=$?
+ok "refresh: a stopped server stays stopped" "$rc:$out:$(rf_log)" "0:The server is not running, nothing to refresh. The next start resolves PODS_ALLOW.:"
+ok "hosts: localhost and comments stay" "$(printf '127.0.0.1\tlocalhost\n# localhost\n' | allow_run '' 'hosts_with "" localhost')" "127.0.0.1	localhost
+# localhost"
 rm -rf "$tmp/store/server"
+
+# The lock: one command of an instance at a time, not inherited by what it starts.
+mkdir -p "$tmp/store/server"
+lock_run() { PODS_SOURCED=1 L=$tmp/lock.log sh -c '. ./op-server.sh; '"$1" 2>/dev/null; }
+: >"$tmp/lock.log"
+lock_run 'f() { echo a >>"$L"; sleep 1; echo a >>"$L"; }; locked f' &
+sleep 0.4
+lock_run 'f() { echo b >>"$L"; }; locked f'; wait
+ok "lock: the second command waits" "$(tr '\n' ' ' <"$tmp/lock.log")" "a a b "
+lock_run 'f() { sleep 5 & }; locked f'
+ok "lock: a process left behind does not hold it" "$(flock -n "$tmp/store/server/lock" echo free)" free
+lock_run 'f() { set +e; return 3; }; locked f'; ok "lock: keeps the exit status" $? 3
+rm -rf "$tmp/store/server"
+
+# The service: a burst is one change, a change during the tries starts them over, none is lost.
+watch_run() { # seconds that feed events, shell code
+  : >"$tmp/watch.log"
+  { eval "$1"; } | PODS_SOURCED=1 L=$tmp/watch.log sh -c '. ./op-server.sh; WATCH_TRIES=3 WATCH_PAUSE=0.5
+    note() { echo refresh >>"$L"; }; watch_events note'
+  echo "rc=$?" >>"$tmp/watch.log"
+}
+watched() { grep -c refresh "$tmp/watch.log"; }
+watch_run 'sleep 2.3'; ok "watch: the start is followed by its tries only" "$(watched):$(tail -n 1 "$tmp/watch.log")" "3:rc=1"
+watch_run 'sleep 1.9; for i in $(seq 200); do echo event; done; sleep 2'
+ok "watch: a burst after the tries is one change" "$(watched)" 6
+watch_run 'sleep 0.75; echo event; sleep 2.2'; ok "watch: an event during the tries starts them over" "$(watched)" 4
+
+# The unit: outside installed_instances, bound to the unit of the server, kept in line with PODS_ALLOW.
+wx=$tmp/watch-unit; mkdir -p "$wx/systemd/user" "$wx/orca-pods"
+watch_setup() { # PODS_ALLOW state of the main unit
+  : >"$wx/log"
+  XDG_CONFIG_HOME=$wx PODS_SOURCED=1 PODS_ALLOW=$1 S=$2 L=$wx/log sh -c '. ./op-server.sh
+    systemctl() { case "$*" in *is-active*) echo "$S" ;; *) echo "$*" >>"$L" ;; esac; }
+    [ "$S" = none ] || write_unit; setup_watch; installed_instances | cut -d" " -f1'
+}
+wu=$wx/systemd/user/refresh-orca-pods-server.service
+watch_setup 'git.internal.example:443' none >/dev/null
+ok "watch unit: none without an installed instance" "$(test -e "$wu" && echo there):$(cat "$wx/log")" ":"
+watch_setup '' active >/dev/null
+ok "watch unit: none without PODS_ALLOW" "$(test -e "$wu" && echo there):$(cat "$wx/log")" ":"
+ok "watch unit: no instance of its own" "$(watch_setup 'git.internal.example:443' activating)" server
+ok "watch unit: enabled and started without waiting" "$(tr '\n' '|' <"$wx/log")" \
+  "--user daemon-reload|--user -q enable refresh-orca-pods-server.service|--user restart --no-block refresh-orca-pods-server.service|"
+ok "watch unit: bound to the server" "$(grep -c -x -e 'BindsTo=orca-pods-server.service' -e 'After=orca-pods-server.service' -e 'WantedBy=orca-pods-server.service' "$wu")" 3
+watch_setup 'git.internal.example:443' active >/dev/null
+ok "watch unit: unchanged, only started" "$(cat "$wx/log")" "--user start --no-block refresh-orca-pods-server.service"
+watch_setup '' active >/dev/null
+ok "watch unit: gone with PODS_ALLOW" "$(test -e "$wu" && echo there):$(grep -c disable "$wx/log")" ":1"
 for v in 10.0.0.5 255.255.255.255; do allow_run '' "is_ipv4 $v"; ok "ipv4: $v" $? 0; done
 for v in 10.0.0 10.0.0.256 a.b.c.d 1.2.3.4.5; do allow_run '' "is_ipv4 $v"; ok "ipv4: $v is not" $? 1; done
 
