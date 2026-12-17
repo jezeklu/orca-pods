@@ -571,6 +571,8 @@ echo 'orca-pods ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDXHD6ZeJbRTkk/Fz7VdrTl0q2Cl
 
 Its fingerprint is `SHA256:WKyUvoglDCAUU5y5ihiclriRkC22NoJ7nD4UOBT85oI`. Releases signed with your own key need your own line instead. The container never sees this file, so code written in the container cannot reach the host unsigned.
 
+The same line is in `allowed_signers` in the repository. `sign-release.sh` checks every signature against it before it uploads anything, so a release signed with another key is never published.
+
 The private key stays on the maintainer's machine. CI builds a release but cannot publish it, see [CI/CD](#cicd).
 
 ### Server security boundary
@@ -626,7 +628,7 @@ One version covers both roles and both images. `.github/workflows/release.yml` d
 | When | What happens |
 |---|---|
 | A tag `vX.Y.Z` is pushed | Every test of `tests.yml`, about an hour. Only when they pass, `op-client` and `op-server` are built into a draft release. Both images are built and smoke-tested. Nothing is published. |
-| The maintainer runs `./sign-release.sh ~/.ssh/<key>` on the checked-out tag | The local build must match the files of the draft byte for byte. Both scripts are signed, the signatures uploaded and the release published. |
+| The maintainer runs `./sign-release.sh path/to/release-key` on the checked-out tag | The key must have the fingerprint under [Release signing](#release-signing). The local build must match the files of the draft byte for byte. Both scripts are signed and each signature is checked as `self-update` checks it. Only then are the signatures uploaded and the release published. |
 | The release is published | Both images are built from its tag and pushed. |
 | Every Monday | Both images are rebuilt from the latest published release and pushed, which picks up Debian security updates. No new release, nothing to sign. |
 

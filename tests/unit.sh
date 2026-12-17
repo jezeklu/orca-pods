@@ -1358,6 +1358,44 @@ ok "release: current" "$(release_line_of v9.8.7)" "Script: v9.8.7, the latest re
 ok "release: newer" "$(release_line_of v9.9.0)" "Script: v9.8.7, release v9.9.0 is available: sh self-update"
 ok "release: unknown" "$(release_line_of '')" "Script: v9.8.7, the latest release is unknown."
 
+# The release key lives in allowed_signers, the README shows the same line and its fingerprint to users.
+release_fp=$(ssh-keygen -lf allowed_signers | cut -d ' ' -f 2)
+ok "release key: one line in allowed_signers" "$(wc -l <allowed_signers)" 1
+ok "release key: README has the line" "$(grep -cxF "echo '$(cat allowed_signers)' >~/.config/orca-pods/allowed_signers" README.md)" 1
+ok "release key: README has the fingerprint" "$(grep -cF "Its fingerprint is \`$release_fp\`." README.md)" 1
+
+# sign-release.sh uploads only signatures that self-update accepts. git and gh are stand-ins, no network.
+mkdir -p "$tmp/signrel/bin"
+cp -r build.sh lib server op-client.sh op-server.sh sign-release.sh allowed_signers "$tmp/signrel"
+cat >"$tmp/signrel/bin/git" <<'EOF'
+#!/bin/sh
+case "$1" in describe) echo v9.8.7 ;; status) ;; *) exit 1 ;; esac
+EOF
+# The draft of CI is the build of the same checkout above.
+cat >"$tmp/signrel/bin/gh" <<'EOF'
+#!/bin/sh
+echo "$*" >>"$GH_LOG"
+if [ "$1 $2" = "release download" ]; then
+  while [ "$#" -gt 1 ]; do [ "$1" = -D ] && dir=$2; shift; done
+  cp "$GH_DRAFT/op-client" "$GH_DRAFT/op-server" "$dir/"
+fi
+EOF
+chmod +x "$tmp/signrel/bin/git" "$tmp/signrel/bin/gh"
+sign_release() {
+  : >"$tmp/gh.log"
+  PATH="$tmp/signrel/bin:$PATH" GH_LOG="$tmp/gh.log" GH_DRAFT="$tmp/src/dist" \
+    "$tmp/signrel/sign-release.sh" "$1" </dev/null >/dev/null 2>"$tmp/signrel.err"
+}
+sign_release "$tmp/other"; ok "sign-release: other key refused" $? 1
+ok "sign-release: other key, nothing uploaded or published" "$(grep -c 'release upload\|release edit' "$tmp/gh.log")" 0
+ok "sign-release: other key, no signature left" "$(find "$tmp/signrel/dist" -name '*.sig' | wc -l)" 0
+other_fp=$(ssh-keygen -lf "$tmp/other.pub" | cut -d ' ' -f 2)
+ok "sign-release: names the key that signed" "$(grep -cxF "Signed with: $other_fp" "$tmp/signrel.err")" 1
+ok "sign-release: names the release key" "$(grep -cxF "Release key: $release_fp" "$tmp/signrel.err")" 1
+printf 'orca-pods %s\n' "$(cat "$tmp/key.pub")" >"$tmp/signrel/allowed_signers"
+sign_release "$tmp/key"; ok "sign-release: release key accepted" $? 0
+ok "sign-release: release key, uploaded and published" "$(grep -c '^release upload v9.8.7 \|^release edit v9.8.7 ' "$tmp/gh.log")" 2
+
 # Every command main dispatches is described in help, so the help does not fall behind.
 for role in server client; do
   help=$(PODS_CONFIG="$tmp/none" PODS_STORE="$tmp/store" "./op-$role.sh" help)
