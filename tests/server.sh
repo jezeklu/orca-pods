@@ -227,8 +227,9 @@ echo "OK    fixed machine id, a new image does not leave a foreign Orca lock"
 
 echo "--- refresh of PODS_ALLOW while the server runs"
 # The target is a container in a second network of this store, a private address the firewall drops.
+# Netavark 2 isolates networks by default, which would drop what our firewall lets through.
 # getent of the host is a stand-in that reads the DNS of this test from a file.
-pod network exists orca-pods-target || pod network create --disable-dns orca-pods-target >/dev/null
+pod network exists orca-pods-target || pod network create --disable-dns --opt isolate=false orca-pods-target >/dev/null
 pod run -d --rm --name orca-pods-target --network orca-pods-target --security-opt label=disable --entrypoint sh orca-pods \
   -c 'python3 -m http.server 8081 --directory /srv & exec python3 -m http.server 8080 --directory /srv' >/dev/null
 target_ip=$(pod container inspect --format '{{(index .NetworkSettings.Networks "orca-pods-target").IPAddress}}' orca-pods-target)
