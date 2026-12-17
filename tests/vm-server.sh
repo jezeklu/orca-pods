@@ -49,7 +49,40 @@ if ./op-server.sh shell -- timeout 8 bash -c 'exec 3<>/dev/tcp/10.0.2.2/20222' <
   echo "FAIL  another port of the allowed address is open"; exit 1
 fi
 echo "OK    another port of the allowed address blocked"
+# The service follows the network of the host: an address event stands for a VPN, /etc/hosts for its DNS.
+watch=refresh-orca-pods-server-test.service
+[ "$(systemctl --user is-enabled "$watch")" = enabled ]
+[ "$(systemctl --user is-active "$watch")" = active ]
+[ "$(PODS_SOURCED=1 sh -c '. ./op-server.sh; installed_instances | wc -l')" = 1 ]
+server_id() { PODS_SOURCED=1 sh -c '. ./op-server.sh; pod container inspect --format "{{.Id}} {{.State.StartedAt}}" orca-pods-server'; }
+wait_status() { # line of status
+  for _ in $(seq 45); do
+    ! ./op-server.sh status 2>&1 | grep -q "^  $1" || return 0
+    sleep 1
+  done
+  journalctl --user -u "$watch" | tail -n 40
+  echo "FAIL  no '$1' after a network change"; return 1
+}
+before=$(server_id)
+# Past the tries after the start, so only the event can be the reason.
+sleep 40
+sudo sed -i '/allowed.internal.example/d' /etc/hosts
+sudo ip addr add 203.0.113.8/32 dev pods-public
+wait_status 'Blocked   allowed.internal.example:20280'
+if ./op-server.sh shell -- curl -sS -m 6 -o /dev/null http://10.0.2.2:20280/ </dev/null; then
+  echo "FAIL  the target is open after its name is gone"; exit 1
+fi
+# DNS that comes after the address.
+sudo ip addr del 203.0.113.8/32 dev pods-public
+sleep 8
+echo "10.0.2.2 allowed.internal.example" | sudo tee -a /etc/hosts >/dev/null
+wait_status 'Allowed   allowed.internal.example:20280 at 10.0.2.2'
+./op-server.sh shell -- curl -sS -m 6 -o /dev/null http://allowed.internal.example:20280/ </dev/null
+[ "$(server_id)" = "$before" ]
+echo "OK    the service closes and opens the target after network changes, the server kept running"
 systemctl --user stop orca-pods-server-test.service
+[ "$(systemctl --user is-active "$watch")" = inactive ]
 ./op-server.sh uninstall
+[ ! -e "$HOME/.config/systemd/user/$watch" ]
 [ ! -e "$HOME/.config/systemd/user/orca-pods-server-test.service" ]
 echo "RESULT systemd: all OK"

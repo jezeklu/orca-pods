@@ -132,7 +132,7 @@ This is the whole interface between the host and each container. Nothing else fr
 | `/dev/net/tun` | The TUN device, for Tailscale | Device |
 | Port 6768 | Published only on `127.0.0.1:6769` of the host | Network |
 | Ports of `PODS_PUBLISH` | Each published on the same port of `127.0.0.1` of the host | Network |
-| Internal targets | Only with `PODS_ALLOW`: the listed `name:port` pairs, each name looked up on the host at start and added to `/etc/hosts` | Network, a deliberate hole into the LAN or the VPN |
+| Internal targets | Only with `PODS_ALLOW`: the listed `name:port` pairs, each name looked up on the host at start and after network changes and added to `/etc/hosts` | Network, a deliberate hole into the LAN or the VPN |
 
 **Client**
 
@@ -264,7 +264,7 @@ mkdir -p ~/.config/orca-pods
 curl -fsSL -o ~/.config/orca-pods/server.env https://raw.githubusercontent.com/jezeklu/orca-pods/main/server.env.example
 ```
 
-Without the file, `install` creates it with `PODS_SECRETS_DIR` only. Later changes apply at the next start: `op-server restart`.
+Without the file, `install` creates it with `PODS_SECRETS_DIR` only. Later changes apply at the next start: `op-server restart`. For a change of `PODS_ALLOW` alone `op-server refresh` is enough and nothing restarts.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -320,6 +320,7 @@ Each instance gets its own secrets folder, `~/.local/share/orca-pods/secrets.d/<
 | Secrets | `$PODS_SECRETS_DIR` with an ACL for the container user | No |
 | Orca | Latest release into `/home/dev/.local/share/orca-server` | No |
 | Start at boot | `~/.config/systemd/user/orca-pods-<instance>.service`, linger | No |
+| Follow network changes, only with `PODS_ALLOW` | `~/.config/systemd/user/refresh-orca-pods-<instance>.service` | No |
 | Git settings | The sections of your git config you confirm, into `/home/dev/.gitconfig` in the container | No |
 
 Nothing goes into `/usr` or `/etc`.
@@ -436,12 +437,23 @@ The firewall keeps the LAN, the VPN and the host out of reach. For projects that
 PODS_ALLOW="git.internal.example:443 registry.internal.example:8443 10.0.0.5:5432"
 ```
 
-At every start `op-server` looks up each name on the host, with the resolver of the host and so the DNS of a VPN, and takes the first IPv4 address. The firewall then lets through TCP to exactly that address and port, before every rule that blocks the LAN, and the container gets the name in its `/etc/hosts`. Nothing else is resolved inside: the container still asks only public DNS servers, so the names of your internal network stay unknown to it, and no DNS query can leave through the VPN. Nested containers with `PODS_CONTAINERS=1` go through the same firewall and get the same names.
+At every start and `refresh` `op-server` looks up each name on the host, with the resolver of the host and so the DNS of a VPN, and takes the first IPv4 address. The firewall then lets through TCP to exactly that address and port, before every rule that blocks the LAN, and the container gets the name in its `/etc/hosts`. Nothing else is resolved inside: the container still asks only public DNS servers, so the names of your internal network stay unknown to it, and no DNS query can leave through the VPN. Nested containers with `PODS_CONTAINERS=1` go through the same firewall and get the same names.
 
 - Each entry is a hole into the LAN or the VPN. Anything in the container, agents included, can talk to that port and send data there. List only what the projects need.
-- Addresses are taken at start. When a VPN connects later or hands out other addresses, run `op-server restart`. A name that does not resolve at start stays blocked and the server starts anyway, so a VPN that is not up at boot does not stop the server. `status` lists the targets and their addresses, `doctor` warns when a name now resolves to another address or not at all.
-- An address of the host itself, a loopback, link-local or multicast address and the container network are refused, the server does not start with them.
+- A name that does not resolve at start stays blocked and the server starts anyway, so a VPN that is not up at boot does not stop the server. Once the VPN connects, the target opens by itself, and it closes when the VPN goes and its name no longer resolves, see below. `address:port` needs no lookup and stays open all the time. `status` lists the targets and their addresses, `doctor` warns when they differ from a fresh lookup.
+- An address of the host itself, a loopback, link-local or multicast address and the container network are refused: the server does not start with them, and a running one keeps such a target closed with a warning.
+- Names follow the DNS of the network the host is in, also a foreign one. Whoever answers there decides which address a listed name opens, on that port only and never one of the refused addresses. Where that matters, list `address:port`.
 - IPv6 stays blocked as a whole. Other protocols than TCP are not opened.
+
+**Network changes.** `op-server refresh` looks up the names again and updates the firewall and `/etc/hosts` of the running server. The container, its terminals and sessions keep running, only connections to a target that closed or moved end. Without a change it touches nothing, and when the new rules do not load, the old ones stay. A name with several addresses keeps the one it has as long as DNS still lists it.
+
+An installed instance with `PODS_ALLOW` has the user service `refresh-orca-pods-<instance>.service`, which runs `refresh` when an interface, an IPv4 address or a route of the host changes. DNS is often set a little later, so it tries 6 times over 30 seconds and then waits for the next change. It starts and stops with the server. See what it did with `journalctl --user -u refresh-orca-pods-server`.
+
+- After a change of `PODS_ALLOW` in the settings run `op-server refresh`. It opens the new entries, closes the removed ones and adds or removes the service. Without it the change applies at the next network change or start. Other settings need `op-server restart`.
+- After `op-server self-update` from a script without `refresh`, run `op-server refresh` once, it adds the service to a running server. Later updates restart the service by themselves.
+- Run `op-server refresh` by hand when the network of the host does not change: a service got a new address in DNS, or the VPN works without an interface, address or route of its own, as some IPsec setups do.
+- A process that looked a name up earlier may keep the old address until it asks again.
+- With `PODS_CONTAINERS=1` the firewall change applies to nested containers at once, but each got its copy of `/etc/hosts` when it started. A nested container sees new or changed names after `podman restart <name>`, a new one has them right away.
 
 **Tokens as variables.** Each file `$PODS_SECRETS_DIR/env/<NAME>` becomes the variable `NAME` in every shell of the container and in Orca, read when the shell starts, so a new or renewed value needs no restart. Tools that read a token from the environment then find it without the token lying in a project, for example a private npm registry in `~/.npmrc` of the container:
 
@@ -525,6 +537,7 @@ Each instance keeps its own copy of the image. A start removes the images it no 
 | `PODS_RUNTIMES`, `PODS_TOOLS` | Whenever you want | `op-server update` on a running server with the current image, after a new image the restart installs them |
 | Orca | Whenever you want | `op-server orca-update`, or `orca-update` in a container terminal |
 | Orca rollback | After a bad version | `op-server orca-update <version>`, the previous version stays on disk |
+| Internal targets | After a network change, by itself | `op-server refresh` after a change of `PODS_ALLOW`, see [Internal services](#internal-services) |
 | Host script | When a release is published | `op-server self-update`, changes nothing without a valid signature |
 
 `op-server status` starts with whether the server runs, then a heading that says in one line whether anything is newer: Orca, the image, such as the weekly rebuild with security updates, or the script. Below it one line each with the command that updates it, then the paired devices and where the instance keeps its settings, data and secrets. The checks only read from GitHub and the registry. Offline, the heading names what it could not check instead of claiming everything is up to date.
@@ -562,7 +575,7 @@ The private key stays on the maintainer's machine. CI builds a release but canno
 
 ### Server security boundary
 
-- The container cannot reach the host or the LAN, only outbound TCP 443 and UDP, with `PODS_CONTAINERS=1` also TCP 80. It does not start without the firewall. `PODS_ALLOW` opens the listed internal targets and nothing else, see [Internal services](#internal-services).
+- The container cannot reach the host or the LAN, only outbound TCP 443 and UDP, with `PODS_CONTAINERS=1` also TCP 80. It does not start without the firewall. `PODS_ALLOW` opens the listed internal targets and nothing else. Their addresses follow the DNS of the host while the server runs, see [Internal services](#internal-services).
 - Nested containers are no boundary against an agent: `dev` can start them privileged. The boundary is the server container, see [Containers inside the server](#containers-inside-the-server).
 - The port for a local Orca listens only on `127.0.0.1` and requires a pairing code. The ports of `PODS_PUBLISH` also listen only there, but ask for nothing: what runs behind them decides.
 - Projects in the container see each other. An agent can change anything in `/home/dev`, including Orca, but nothing outside the container.

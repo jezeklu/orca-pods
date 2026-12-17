@@ -99,7 +99,7 @@ mkdir -p "$other/github"
 printf 'token-other\n' >"$other/github/example-other.token"
 PODS_SECRETS_DIR=$sec PODS_RUNTIMES=node@24
 export PODS_SECRETS_DIR PODS_RUNTIMES
-trap './op-server.sh stop >/dev/null 2>&1 || true' EXIT
+trap 'pod rm -f -t 0 orca-pods-target >/dev/null 2>&1 || true; ./op-server.sh stop >/dev/null 2>&1 || true' EXIT
 # A first start, the checks of a fresh home must not see what an earlier run left.
 pod unshare rm -rf "$STORE/home" "$STORE/state"
 ./op-server.sh start
@@ -224,6 +224,55 @@ sleep 1
 pod exec --user dev orca-pods-server sh -c 'for i in $(seq 30); do orca-ide status --json 2>/dev/null | grep -q "\"state\": \"ready\"" && break; sleep 2; done; orca-ide status --json | jq -r .result.runtime.appVersion; test -d "$HOME/proj"'
 test "$(pod exec --user dev orca-pods-server cat /etc/machine-id)" = "$(cat "$STORE/machine-id")" || { echo "FAIL  machine id not fixed"; exit 1; }
 echo "OK    fixed machine id, a new image does not leave a foreign Orca lock"
+
+echo "--- refresh of PODS_ALLOW while the server runs"
+# The target is a container in a second network of this store, a private address the firewall drops.
+# getent of the host is a stand-in that reads the DNS of this test from a file.
+pod network exists orca-pods-target || pod network create --disable-dns orca-pods-target >/dev/null
+pod run -d --rm --name orca-pods-target --network orca-pods-target --security-opt label=disable --entrypoint sh orca-pods \
+  -c 'python3 -m http.server 8081 --directory /srv & exec python3 -m http.server 8080 --directory /srv' >/dev/null
+target_ip=$(pod container inspect --format '{{(index .NetworkSettings.Networks "orca-pods-target").IPAddress}}' orca-pods-target)
+stub=$STORE/dns-stub
+mkdir -p "$stub"
+cat >"$stub/getent" <<STUB
+#!/bin/sh
+[ "\$2" = refresh.internal.example ] || exec $(command -v getent) "\$@"
+[ -s "$stub/address" ] || exit 2
+echo "\$(cat "$stub/address") STREAM \$2"
+STUB
+chmod 755 "$stub/getent"
+refresh() { PATH="$stub:$PATH" PODS_ALLOW=refresh.internal.example:8080 ./op-server.sh refresh; }
+reach() { pod exec --user dev orca-pods-server curl -sS -m 4 -o /dev/null "http://$1/" 2>/dev/null; }
+same() { pod container inspect --format '{{.Id}} {{.State.StartedAt}} {{.State.Pid}}' orca-pods-server; }
+server_before=$(same)
+: >"$stub/address"
+refresh >/dev/null 2>&1
+if reach "$target_ip:8080"; then echo "FAIL  the target is open before its name resolves"; exit 1; fi
+echo "$target_ip" >"$stub/address"
+# Two at once must not leave a mix.
+refresh >/dev/null 2>&1 & refresh >/dev/null 2>&1; wait "$!"
+reach refresh.internal.example:8080 || { echo "FAIL  the target is blocked after refresh"; exit 1; }
+echo "OK    refresh opens a target by name, dev sees it in /etc/hosts"
+if reach refresh.internal.example:8081; then echo "FAIL  another port of the target is open"; exit 1; fi
+echo "OK    another port of the target stays blocked"
+[ "$(refresh)" = "PODS_ALLOW: no change." ] || { echo "FAIL  a second refresh changed something"; exit 1; }
+if PODS_SOURCED=1 sh -c '. ./op-server.sh; firewall_rules() { echo broken; }; prepare_store; refresh_allow' >/dev/null 2>&1; then
+  echo "FAIL  refresh accepted a broken firewall"; exit 1
+fi
+reach refresh.internal.example:8080 || { echo "FAIL  a broken refresh closed the target"; exit 1; }
+if reach "$target_ip:8081"; then echo "FAIL  a broken refresh opened the firewall"; exit 1; fi
+echo "OK    a firewall that does not load keeps the old rules"
+: >"$stub/address"
+refresh >/dev/null 2>&1
+if reach "$target_ip:8080"; then echo "FAIL  the target is open after its name is gone"; exit 1; fi
+if pod exec --user dev orca-pods-server grep refresh.internal.example /etc/hosts; then echo "FAIL  the name is still in /etc/hosts"; exit 1; fi
+pod exec --user dev orca-pods-server grep -q localhost /etc/hosts || { echo "FAIL  /etc/hosts lost its other entries"; exit 1; }
+echo "OK    refresh closes a target whose name is gone"
+[ "$(same)" = "$server_before" ] || { echo "FAIL  the server was restarted"; exit 1; }
+echo "OK    the same container kept running"
+pod rm -f -t 0 orca-pods-target >/dev/null
+pod network rm orca-pods-target >/dev/null
+./op-server.sh refresh >/dev/null
 ./op-server.sh restart >/dev/null
 [ "$(./op-server.sh shell -- sh -c 'id -u; pwd' </dev/null | tr '\n' ' ')" = "30100 /home/dev " ] || { echo "FAIL  shell"; exit 1; }
 echo "OK    shell as dev in the server"
@@ -246,5 +295,8 @@ chmod 600 "$sec/env/EXAMPLE_TOKEN"
 if ./op-server.sh doctor 2>&1 | grep -q "cannot read"; then echo "FAIL  restart did not grant the access again"; exit 1; fi
 echo "OK    doctor names an unreadable secret, restart grants access again"
 ./op-server.sh stop
+./op-server.sh refresh | grep -q "not running" || { echo "FAIL  refresh of a stopped server"; exit 1; }
+if pod container exists orca-pods-server; then echo "FAIL  refresh started the server"; exit 1; fi
+echo "OK    refresh does not start a stopped server"
 ip -br link | grep -q "^br-orca-pods" && { echo "FAIL  br-orca-pods left behind"; exit 1; }
 echo "RESULT e2e: all OK"

@@ -114,6 +114,12 @@ UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 # Where -i and create look for the settings of an instance.
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/orca-pods"
 UNIT="$UNIT_DIR/orca-pods-$INSTANCE.service"
+# Follows network changes for PODS_ALLOW. The name stays outside orca-pods-*.service, which is what
+# installed_instances reads.
+watch_unit() { # instance
+  echo "refresh-orca-pods-$1.service"
+}
+WATCH_UNIT=$(watch_unit "$INSTANCE")
 
 # The image PATH starts in the home of dev, which dev controls. Root gets a fixed one.
 ROOT_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -573,6 +579,17 @@ proc_warning() {
   [ "$CONTAINERS" != 1 ] || [ ! -s "$STORE/proc-warning" ] || cat "$STORE/proc-warning" >&2
 }
 
+# One start, stop, test or refresh of an instance at a time. The function runs without the descriptor:
+# conmon and pasta would inherit it and hold the lock as long as the containers live.
+locked() { # function args...
+  exec 9>"$STORE/lock"
+  flock -n 9 || { echo "Waiting for another command of instance $INSTANCE to finish..." >&2; flock 9; }
+  "$@" 9>&-
+  rc=$?
+  exec 9>&-
+  return "$rc"
+}
+
 teardown() {
   trap '' INT TERM HUP PIPE
   set +e
@@ -593,21 +610,29 @@ is_ipv4() { # text
 
 # Each target of PODS_ALLOW as "name address port", resolved on the host. Only the first address
 # counts: --add-host gives the container that one, so the firewall opens exactly what it connects to.
-# A name only the VPN knows may be missing, at boot for example. It stays blocked, which opens
-# nothing, and status and doctor tell to restart.
-resolve_allow() {
+# An address from the file stays while the name still has it: a name with several addresses gets them
+# in a changing order, and every switch would cut open connections. All ports of a name get one address.
+# A name only the VPN knows may be missing, at boot for example. It stays blocked, which opens nothing.
+resolve_allow() { # [file with "name address port" lines]
+  resolved=""
   for target in $ALLOW; do
     name=${target%:*} port=${target##*:}
     if is_ipv4 "$name"; then
       addr=$name
     else
-      addr=$(getent ahostsv4 "$name" 2>/dev/null | awk 'NR == 1 { print $1 }')
+      addrs=$(getent ahostsv4 "$name" 2>/dev/null | awk '{ print $1 }')
+      addr=$(printf '%s\n' "$addrs" | head -n 1)
+      keep=$({ printf '%s' "$resolved"; [ -z "${1:-}" ] || cat "$1" 2>/dev/null; } \
+        | awk -v n="$name" '$1 == n { print $2; exit }')
+      if [ -n "$keep" ] && printf '%s\n' "$addrs" | grep -qxF -- "$keep"; then addr=$keep; fi
     fi
     if [ -z "$addr" ]; then
-      echo "WARNING: cannot resolve $name, $target stays blocked until the next start." >&2
+      echo "WARNING: cannot resolve $name, $target stays blocked until a refresh or start finds it." >&2
       continue
     fi
     echo "$name $addr $port"
+    resolved="$resolved$name $addr $port
+"
   done
 }
 
@@ -650,12 +675,133 @@ allowed_hosts() { # "name address port" lines
   printf '%s\n' "$1" | awk 'NF == 3 && $1 != $2 && !seen[$1]++ { printf "--add-host %s:%s ", $1, $2 }'
 }
 
-# The targets go into the store for status and doctor, which compare them with a fresh lookup.
+# What the running firewall has: allow holds the targets for status, doctor and refresh, firewall the
+# rules they came from. The rules are written last, so without them a refresh loads everything again.
+save_network() { # "name address port" lines, rules
+  printf '%s\n' "$1" | grep . >"$STORE/allow.new" || : >"$STORE/allow.new"
+  mv "$STORE/allow.new" "$STORE/allow" || return 1
+  printf '%s\n' "$2" >"$STORE/firewall.new" && mv "$STORE/firewall.new" "$STORE/firewall"
+}
+
 start_network() { # "name address port" lines
   net_up
   check_allowed "$1" || return 1
-  firewall_rules "$(allowed_rules "$1")" | load_fw || return 1
-  printf '%s\n' "$1" | grep . >"$STORE/allow" || : >"$STORE/allow"
+  rules=$(firewall_rules "$(allowed_rules "$1")") || return 1
+  printf '%s\n' "$rules" | load_fw || return 1
+  save_network "$1" "$rules"
+}
+
+# The lines check_allowed accepts. A refused one gets a warning, the rest keeps working.
+accepted_targets() { # "name address port" lines
+  while read -r line; do
+    [ -n "$line" ] || continue
+    if out=$(check_allowed "$line" 2>&1 </dev/null); then echo "$line"; else echo "WARNING: $out" >&2; fi
+  done <<LINES
+$1
+LINES
+}
+
+# /etc/hosts on stdin without the given names, then the new entries in front, like --add-host puts them.
+# Loopback lines and comments stay as they are, so localhost cannot get lost.
+hosts_with() { # "name address port" lines, names to replace
+  printf '%s\n' "$1" | awk 'NF == 3 && $1 != $2 && !seen[$1]++ { print $2 "\t" $1 }'
+  awk -v names="$2" '
+    BEGIN { n = split(names, list, " "); for (i = 1; i <= n; i++) drop[list[i]] = 1 }
+    /^[ \t]*(#|$)/ || $1 ~ /^127\./ || $1 == "::1" { print; next }
+    { line = $1; kept = hit = 0
+      for (i = 2; i <= NF && $i !~ /^#/; i++)
+        if (tolower($i) in drop) hit = 1; else { line = line (kept++ ? " " : "\t") $i }
+      if (!hit) print; else if (kept) print line }'
+}
+
+# The running container sees a write to the file Podman keeps on the host and mounts read-only into it.
+# Its folders belong to the host user with mode 700, so the container can neither write there nor plant
+# a link. The same inode has to stay, a new file would not show up in the mount.
+update_hosts() { # "name address port" lines
+  path=$(pod container inspect --format '{{.HostsPath}}' orca-pods-server) || return 1
+  case "$path" in
+    "$RUNROOT"/*/hosts) ;;
+    *) echo "Unexpected path of the hosts file: $path" >&2; return 1 ;;
+  esac
+  old_hosts=$(pod unshare cat "$path") || return 1
+  # Names of the last refresh too, an entry may be gone from PODS_ALLOW.
+  names=$({ printf '%s\n' $ALLOW | sed 's/:.*//'; cut -d' ' -f1 "$STORE/allow" 2>/dev/null; } | tr '\n' ' ')
+  new_hosts=$(printf '%s\n' "$old_hosts" | hosts_with "$1" "$names") || return 1
+  [ "$new_hosts" != "$old_hosts" ] || return 0
+  # Read everything first, so the file is empty only for a moment.
+  printf '%s\n' "$new_hosts" | pod unshare sh -c 'new=$(cat) && [ -n "$new" ] && printf "%s\n" "$new" >"$1"' sh "$path"
+}
+
+# Lines of the first list that are not in the second, as "name:port at address".
+targets_only_in() { # "name address port" lines, the same
+  printf '%s\n' "$1" | grep -vxF -- "$2" | awk 'NF == 3 { print $1 ":" $3 " at " $2 }'
+}
+
+# Brings the firewall and /etc/hosts of the running server in line with PODS_ALLOW and the current
+# DNS and addresses of the host. nft replaces the table in one transaction, so there is no moment
+# without rules, and a failed load keeps the old ones.
+refresh_allow() {
+  if ! running; then
+    echo "The server is not running, nothing to refresh. The next start resolves PODS_ALLOW."
+    return 0
+  fi
+  # Without them the rules would leave out the drop for the addresses of the host.
+  ip -4 -o addr show scope global >/dev/null || { echo "Cannot read the addresses of the host, nothing changed." >&2; return 1; }
+  # Port 80 belongs to the mode the container runs in. A changed setting needs a restart.
+  case "$(pod container inspect --format '{{.Config.Env}}' orca-pods-server)" in
+    *PODS_NESTED=1*) CONTAINERS=1 ;;
+    *) CONTAINERS=0 ;;
+  esac
+  before=$(cat "$STORE/allow" 2>/dev/null || true)
+  allowed=$(accepted_targets "$(resolve_allow "$STORE/allow")")
+  rules=$(firewall_rules "$(allowed_rules "$allowed")")
+  if [ "$allowed" = "$before" ] && [ "$rules" = "$(cat "$STORE/firewall" 2>/dev/null)" ]; then
+    echo "PODS_ALLOW: no change."
+    return 0
+  fi
+  # Gone until everything below is done, so an interrupted refresh is repeated by the next one.
+  rm -f "$STORE/firewall"
+  if ! printf '%s\n' "$rules" | load_fw; then
+    echo "The new firewall did not load, the old rules stay." >&2
+    return 1
+  fi
+  if ! update_hosts "$allowed"; then
+    echo "The firewall is up to date, but /etc/hosts of the server is not. Run again: $prog refresh" >&2
+    return 1
+  fi
+  save_network "$allowed" "$rules" || return 1
+  targets_only_in "$before" "$allowed" | sed 's/^/Closed /'
+  targets_only_in "$allowed" "$before" | sed 's/^/Opened /'
+  echo "PODS_ALLOW: firewall updated, the server kept running."
+}
+
+# DNS of a VPN may be set only after its routes, so a change gets 6 tries over 30 s.
+WATCH_TRIES=6
+WATCH_PAUSE=5
+# Waits for lines on stdin and runs the command after them. cat takes what comes during a pause, so a
+# burst counts as one change, and a change between the tries starts them over. One during the command
+# waits in the pipe. The first tries need no event, they catch what changed before the start.
+watch_events() { # command...
+  left=$WATCH_TRIES
+  while :; do
+    if [ "$left" -eq 0 ]; then
+      read -r _ || return 1
+      left=$WATCH_TRIES
+    fi
+    rc=0
+    events=$(timeout "$WATCH_PAUSE" cat) || rc=$?
+    # cat ends on its own only when ip monitor is gone, systemd then starts the service again.
+    [ "$rc" -eq 124 ] || return 1
+    [ -z "$events" ] || left=$WATCH_TRIES
+    "$@" </dev/null || true
+    left=$((left - 1))
+  done
+}
+
+# Runs in the service. link too: the kernel drops the routes of an interface that goes down without
+# an event of their own. Each refresh is a new run of the script, so it reads the current settings.
+watch_network() {
+  ip -4 monitor link address route | watch_events "$(readlink -f "$0")" refresh
 }
 
 require_nested_ids() {
@@ -776,24 +922,33 @@ status_files() {
   fi
 }
 
-# The address the firewall got at start for a target, empty when it stayed blocked.
-allowed_at_start() { # target
+# The address the running firewall has for a target, empty when it is blocked.
+allowed_now() { # target
   awk -v n="${1%:*}" -v p="${1##*:}" '$1 == n && $3 == p { print $2; exit }' "$STORE/allow" 2>/dev/null || true
+}
+
+# Targets the running firewall still has although PODS_ALLOW no longer lists them.
+removed_targets() {
+  awk -v list="$ALLOW" 'BEGIN { n = split(list, t, " "); for (i = 1; i <= n; i++) keep[t[i]] = 1 }
+    NF == 3 && !(($1 ":" $3) in keep) { print $1 ":" $3 }' "$STORE/allow" 2>/dev/null || true
 }
 
 # The extra ports and the targets of PODS_ALLOW as the running firewall has them.
 status_network() {
-  [ -n "$ALLOW$PUBLISH" ] || return 0
+  [ -n "$ALLOW$PUBLISH$(removed_targets)" ] || return 0
   echo
   echo "Network"
   [ -z "$PUBLISH" ] || status_row Published "$(printf '127.0.0.1:%s\n' $PUBLISH | paste -sd, - | sed 's/,/, /g')"
   for target in $ALLOW; do
-    at_start=$(allowed_at_start "$target")
-    if [ -n "$at_start" ]; then
-      status_row Allowed "$target at $at_start"
+    open=$(allowed_now "$target")
+    if [ -n "$open" ]; then
+      status_row Allowed "$target at $open"
     else
-      status_row Blocked "$target, not resolved at start: $prog restart"
+      status_row Blocked "$target, did not resolve or was refused: $prog refresh"
     fi
+  done
+  removed_targets | while read -r target; do
+    status_row Allowed "$target, no longer in PODS_ALLOW, close it: $prog refresh"
   done
 }
 
@@ -813,23 +968,39 @@ secrets_access_doctor() {
   done
 }
 
-# A VPN that connects after the start or hands out other addresses leaves the firewall with old ones.
+# Compares the running firewall with a fresh lookup. The service does the same after a network change,
+# but new DNS records or settings alone give it no reason to look.
 allow_doctor() {
-  [ -n "$ALLOW" ] || return 0
-  fresh=$(resolve_allow 2>/dev/null)
   running_now=""
   ! instance_running || running_now=1
+  if [ -n "$running_now" ]; then
+    removed_targets | while read -r target; do
+      echo "WARNING: PODS_ALLOW no longer lists $target, the firewall still has it. Run: $prog refresh"
+    done
+  fi
+  [ -n "$ALLOW" ] || return 0
+  fresh=$(resolve_allow "$STORE/allow" 2>/dev/null)
   for target in $ALLOW; do
     now=$(printf '%s\n' "$fresh" | awk -v n="${target%:*}" -v p="${target##*:}" '$1 == n && $3 == p { print $2; exit }')
-    if [ -z "$now" ]; then
+    open=""
+    [ -z "$running_now" ] || open=$(allowed_now "$target")
+    if [ -z "$now" ] && [ -n "$open" ]; then
+      echo "WARNING: PODS_ALLOW: ${target%:*} no longer resolves on this host, the firewall still has $open for $target. Run: $prog refresh"
+    elif [ -z "$now" ]; then
       echo "WARNING: PODS_ALLOW: ${target%:*} does not resolve on this host, $target stays blocked."
-    elif [ -n "$running_now" ] && [ "$now" != "$(allowed_at_start "$target")" ]; then
-      at_start=$(allowed_at_start "$target")
-      echo "WARNING: PODS_ALLOW: $target is now $now, the firewall has ${at_start:-no address for it}. Restart: $prog restart"
+    elif [ -n "$running_now" ] && [ "$now" != "$open" ]; then
+      if out=$(check_allowed "${target%:*} $now ${target##*:}" 2>&1); then
+        echo "WARNING: PODS_ALLOW: $target is now $now, the firewall has ${open:-no address for it}. Run: $prog refresh"
+      else
+        echo "WARNING: $out"
+      fi
     else
       echo "OK    PODS_ALLOW: $target at $now"
     fi
   done
+  if [ -n "$running_now" ] && main_unit_active && ! systemctl --user -q is-active "$WATCH_UNIT" 2>/dev/null; then
+    echo "WARNING: $WATCH_UNIT is not running, PODS_ALLOW does not follow network changes. Run: $prog refresh"
+  fi
 }
 
 secrets_help() {
@@ -1275,6 +1446,71 @@ WantedBy=default.target
 UNITFILE
 }
 
+# Also while its ExecStart runs, which is when start sets up the service below.
+main_unit_active() {
+  [ -f "$UNIT" ] || return 1
+  case "$(systemctl --user is-active "orca-pods-$INSTANCE.service" 2>/dev/null || true)" in
+    active|activating) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Bound to the unit of the server: it starts and stops with it and never starts it through a refresh.
+watch_unit_file() {
+  cat <<UNITFILE
+[Unit]
+Description=orca-pods refresh of PODS_ALLOW after network changes (instance $INSTANCE)
+BindsTo=orca-pods-$INSTANCE.service
+After=orca-pods-$INSTANCE.service
+
+[Service]
+Environment=PODS_CONFIG=$CONFIG
+Environment=PODS_INSTANCE=$INSTANCE
+ExecStart=$(readlink -f "$0") watch
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=orca-pods-$INSTANCE.service
+UNITFILE
+}
+
+# After install, start and refresh, so it follows PODS_ALLOW added or removed later and a new script.
+# Only an installed instance has it. Nothing here waits for systemd: start runs inside the unit this
+# one waits for, and a refresh runs inside the very service it may replace.
+setup_watch() {
+  [ -f "$UNIT" ] || return 0
+  if [ -z "$ALLOW" ]; then remove_watch; return 0; fi
+  main_unit_active || return 0
+  if [ "$(watch_unit_file)" = "$(cat "$UNIT_DIR/$WATCH_UNIT" 2>/dev/null)" ]; then
+    systemctl --user start --no-block "$WATCH_UNIT" || watch_failed
+    return 0
+  fi
+  { watch_unit_file >"$UNIT_DIR/$WATCH_UNIT" \
+    && systemctl --user daemon-reload \
+    && systemctl --user -q enable "$WATCH_UNIT" \
+    && systemctl --user restart --no-block "$WATCH_UNIT"; } || watch_failed
+}
+
+watch_failed() {
+  echo "WARNING: could not start $WATCH_UNIT, PODS_ALLOW does not follow network changes. After one run: $prog refresh" >&2
+}
+
+remove_watch() {
+  [ -f "$UNIT_DIR/$WATCH_UNIT" ] || return 0
+  systemctl --user -q disable "$WATCH_UNIT" 2>/dev/null || true
+  rm -f "$UNIT_DIR/$WATCH_UNIT"
+  systemctl --user daemon-reload 2>/dev/null || true
+  systemctl --user stop --no-block "$WATCH_UNIT" 2>/dev/null || true
+}
+
+# The services keep the old script in memory until they start again. A stopped one stays stopped.
+restart_watches() {
+  installed_instances | while read -r name config; do
+    systemctl --user try-restart "$(watch_unit "$name")" 2>/dev/null || true
+  done
+}
+
 install_server() {
   server_doctor || exit 1
   if [ ! -f "$CONFIG" ]; then
@@ -1298,6 +1534,8 @@ install_server() {
   systemctl --user enable "orca-pods-$INSTANCE.service"
   # Started by systemd, so it knows the server runs and stops it at shutdown.
   systemctl --user start "orca-pods-$INSTANCE.service"
+  # The start did it already, unless the server was running.
+  setup_watch
   pod exec --user dev orca-pods-server orca-update --no-restart
   # The server runs without git settings too, so the rest of the install still happens.
   git_setup || echo "WARNING: the git settings were not copied completely. Run again: $prog install" >&2
@@ -1320,10 +1558,13 @@ install_next() {
 }
 
 uninstall_server() {
+  # First and waiting for it, a refresh on its way would write the unit again.
+  systemctl --user stop "$WATCH_UNIT" 2>/dev/null || true
+  remove_watch
   systemctl --user disable --now "orca-pods-$INSTANCE.service" 2>/dev/null || true
   rm -f "$UNIT"
   systemctl --user daemon-reload 2>/dev/null || true
-  teardown
+  locked teardown
   # Every instance has its own image store, so this removes no image another instance uses.
   pod rmi -af >/dev/null 2>&1 || echo "WARNING: could not remove the image, it stays in $STORE/podman." >&2
   echo "Service and image removed."
@@ -1533,6 +1774,9 @@ run_tests() {
   inside "no git config of the host" 'test ! -s /etc/orca-pods/host.gitconfig && ! grep -q " /etc/orca-pods" /proc/mounts'
   inside "executing from /secrets fails while the file is readable" 'test -r /secrets/program && ! /secrets/program'
   inside "read-only root" '! touch /usr/x && ! touch /etc/x'
+  # refresh writes this file from the host, see update_hosts.
+  inside_at root "/etc/hosts is read-only for container root" 'grep -q localhost /etc/hosts && ! touch /etc/hosts && ! (echo >>/etc/hosts) \
+    && ! rm -f /etc/hosts && ! umount /etc/hosts && ! mount -o remount,bind,rw /etc/hosts'
   inside "host home not visible" "test ! -e '$HOME' || test '$HOME' = /home/dev"
   inside "no other host data mounted" '! grep -E " /(mnt|media|host)" /proc/mounts'
   inside "orca-pods files in the image" 'command -v orca-update orca-restart orca-pair orca-ca git-credential-pods git-ssh-pods gh && test -r /usr/local/lib/orca-pods/secrets-env.sh'
@@ -1650,6 +1894,11 @@ Running
                       refuses to run without it.
   restart [--yes]     Stop and start. Picks up a new image and changed settings.
                       Without -i every running instance, after a question.
+  refresh             Look up PODS_ALLOW again and update the firewall and
+                      /etc/hosts of the running server, which keeps running. A
+                      service does it after network changes, such as a VPN that
+                      connects. Without -i every running instance.
+  watch               What that service runs: refresh after each network change.
   status              Whether it runs, where its settings, data and secrets are,
                       Tailscale, Orca versions, paired devices.
                       Without -i every installed instance.
@@ -1844,7 +2093,7 @@ run_for_instance() { # name config command...
   fi
 }
 
-# One instance after the other, a failure does not stop the rest. restart and orca-update skip
+# One instance after the other, a failure does not stop the rest. restart, refresh and orca-update skip
 # a stopped instance, update pulls its image for the next start.
 for_all_instances() { # command...
   rows=$(installed_instances)
@@ -1930,10 +2179,12 @@ main() {
   # --yes right after update, restart or orca-update skips the question before all instances.
   ASSUME_YES=0
   case "${1:-} ${2:-}" in
-    "update --yes"|"restart --yes"|"orca-update --yes") ASSUME_YES=1; cmd=$1; shift 2; set -- "$cmd" "$@" ;;
+    "update --yes"|"restart --yes"|"orca-update --yes"|"refresh --yes") ASSUME_YES=1; cmd=$1; shift 2; set -- "$cmd" "$@" ;;
   esac
+  # Cuts off nothing, so it needs no question.
+  [ "${1:-}" != refresh ] || ASSUME_YES=1
   case "${1:-}" in
-    update|restart|orca-update)
+    update|restart|orca-update|refresh)
       if all_instances_wanted; then require_user; for_all_instances "$@"; return; fi ;;
     status)
       if all_instances_wanted; then require_user; status_all; return; fi ;;
@@ -1943,7 +2194,7 @@ main() {
     doctor) doctor_cmd; return ;;
     packages|self-update|version|create|instances|rename-instance)
       [ -z "$SELECTED" ] || { echo "$1 takes no -i, it is not about one instance." >&2; exit 1; } ;;
-    install|uninstall|start|stop|cleanup|restart|status|login|shell|put|pair|unpair|rename-device|update|orca-update|test)
+    install|uninstall|start|stop|cleanup|restart|refresh|watch|status|login|shell|put|pair|unpair|rename-device|update|orca-update|test)
       require_default "$1" ;;
   esac
   [ "${1:-}" != packages ] || { packages_cmd "$SERVER_PACKAGES"; return; }
@@ -1955,9 +2206,11 @@ main() {
   case "${1:-}" in
     install) install_server ;;
     uninstall) uninstall_server ;;
-    start) start_server ;;
-    stop|cleanup) teardown ;;
-    restart) restart_server ;;
+    start) locked start_server; setup_watch ;;
+    stop|cleanup) locked teardown ;;
+    restart) locked restart_server; setup_watch ;;
+    refresh) locked refresh_allow; setup_watch ;;
+    watch) watch_network ;;
     status) show_status ;;
     login) tailscale_login ;;
     shell) shift; server_shell "$@" ;;
@@ -1967,9 +2220,9 @@ main() {
     rename-device) shift; rename_device "$@" ;;
     update) update_all ;;
     orca-update) shift; orca_update "$@" ;;
-    self-update) self_update ;;
+    self-update) self_update; restart_watches ;;
     version) echo "$prog $VERSION" ;;
-    test) shift; run_tests "$@" ;;
+    test) shift; locked run_tests "$@" ;;
     *) echo "Unknown command: $1. Run: $prog help" >&2; exit 1 ;;
   esac
 }
