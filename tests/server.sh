@@ -226,13 +226,18 @@ test "$(pod exec --user dev orca-pods-server cat /etc/machine-id)" = "$(cat "$ST
 echo "OK    fixed machine id, a new image does not leave a foreign Orca lock"
 
 echo "--- refresh of PODS_ALLOW while the server runs"
-# The target is a container in a second network of this store, a private address the firewall drops.
-# Netavark 2 isolates networks by default, which would drop what our firewall lets through.
+# The target stands for a host in the LAN: a private address the firewall drops, behind an interface of
+# its own. Not in a second Podman network, netavark 2 blocks every other one whatever our firewall says.
 # getent of the host is a stand-in that reads the DNS of this test from a file.
-pod network exists orca-pods-target || pod network create --disable-dns --opt isolate=false orca-pods-target >/dev/null
-pod run -d --rm --name orca-pods-target --network orca-pods-target --security-opt label=disable --entrypoint sh orca-pods \
+target_ip=10.77.0.2
+pod run -d --rm --name orca-pods-target --network none --security-opt label=disable --entrypoint sh orca-pods \
   -c 'python3 -m http.server 8081 --directory /srv & exec python3 -m http.server 8080 --directory /srv' >/dev/null
-target_ip=$(pod container inspect --format '{{(index .NetworkSettings.Networks "orca-pods-target").IPAddress}}' orca-pods-target)
+pod unshare --rootless-netns sh -ec '
+  ip link add pods-target type veth peer name eth0 netns "$1"
+  ip addr add 10.77.0.1/24 dev pods-target
+  ip link set pods-target up
+  nsenter -t "$1" -n sh -ec "ip addr add $2/24 dev eth0; ip link set eth0 up; ip route add default via 10.77.0.1"
+' sh "$(pod container inspect --format '{{.State.Pid}}' orca-pods-target)" "$target_ip"
 stub=$STORE/dns-stub
 mkdir -p "$stub"
 cat >"$stub/getent" <<STUB
@@ -272,7 +277,6 @@ echo "OK    refresh closes a target whose name is gone"
 [ "$(same)" = "$server_before" ] || { echo "FAIL  the server was restarted"; exit 1; }
 echo "OK    the same container kept running"
 pod rm -f -t 0 orca-pods-target >/dev/null
-pod network rm orca-pods-target >/dev/null
 ./op-server.sh refresh >/dev/null
 ./op-server.sh restart >/dev/null
 [ "$(./op-server.sh shell -- sh -c 'id -u; pwd' </dev/null | tr '\n' ' ')" = "30100 /home/dev " ] || { echo "FAIL  shell"; exit 1; }
