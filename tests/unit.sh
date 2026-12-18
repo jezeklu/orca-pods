@@ -209,6 +209,51 @@ case "$(PODS_SOURCED=1 sh -c '. ./op-server.sh; require_running() { :; }; root_e
   "pod exec --user dev orca-pods-server orca-pair ws://127.0.0.1:6769") r=ok ;; *) r=bad ;; esac
 ok "pair: Orca installed, codes requested" "$r" ok
 
+# Before a pull, the layers come from another instance that holds the image the registry names.
+# podman stands for the registry and the stores of the other instances, pod for the own store.
+ic=$tmp/image-copy
+mkdir -p "$ic/b/podman" "$ic/c/podman"
+copy_run() { # own digest, digest in b, digest in c, registry answer
+  : >"$ic/log"
+  IC=$ic OWN=$1 DB=$2 DC=$3 LIST=$4 PODS_INSTANCE=a PODS_SOURCED=1 sh -c '. ./op-server.sh; set +e
+    installed_instances() { printf "%s none\n" a b c d; }
+    instance_store() { echo "$IC/$1"; }
+    timeout() { shift; "$@"; }
+    pod() { echo "own $*" >>"$IC/log"; case "$*" in *"{{.Digest}}"*) [ -z "$OWN" ] || echo "$OWN" ;; "load "*) [ -z "${LOAD_FAILS:-}" ] ;; esac; }
+    podman() {
+      case "$*" in "manifest inspect "*) [ -z "$LIST" ] || echo "$LIST"; return 0 ;; esac
+      store=${2%/podman}; name=${store##*/}; run=$4; shift 4
+      echo "$name $run $*" >>"$IC/log"
+      case "$name" in b) d=$DB ;; c) d=$DC ;; *) d="" ;; esac
+      case "$*" in *"{{.Digest}}"*) [ -n "$d" ] && echo "$d" ;; *"{{.Id}}"*) echo "id-$name" ;; esac
+    }
+    image_from_instance; echo "rc=$?"' 2>&1
+}
+list='{"manifests":[{"digest":"sha256:new","platform":{"architecture":"amd64","os":"linux"}}]}'
+copies() { grep -c ' save -o ' "$ic/log"; }
+
+out=$(copy_run sha256:old sha256:old sha256:new "$list")
+ok "image copy: from the instance with the current image" "$(grep ' save -o ' "$ic/log")" "c /run/user/$(id -u)/orca-pods-c save -o $tmp/store/a/image-copy.tar id-c"
+ok "image copy: loaded into the own store" "$(grep -c "^own load -q -i $tmp/store/a/image-copy.tar$" "$ic/log")" 1
+ok "image copy: says where it comes from" "$out" "Copying the image from instance c, the pull then downloads only the manifest...
+rc=0"
+ok "image copy: not from itself, not from an instance without a store" "$(grep -c -e '^a ' -e '^d ' "$ic/log")" 0
+copy_run sha256:new sha256:new sha256:new "$list" >/dev/null
+ok "image copy: own image current, nothing copied" "$(copies)" 0
+copy_run "" sha256:new sha256:new "$list" >/dev/null
+ok "image copy: first instance with it, no own image yet" "$(grep ' save -o ' "$ic/log" | cut -d' ' -f1)" b
+copy_run sha256:old sha256:old "" "$list" >/dev/null
+ok "image copy: no instance has it" "$(copies) $(grep -c '^own load' "$ic/log")" "0 0"
+copy_run sha256:old sha256:new sha256:new "" >/dev/null
+ok "image copy: registry not reachable" "$(copies)" 0
+copy_run sha256:old sha256:new sha256:new '{"schemaVersion":2,"config":{}}' >/dev/null
+ok "image copy: no manifest list" "$(copies)" 0
+copy_run sha256:old "" sha256:new "$list" >/dev/null
+ok "image copy: an image without a digest is no source" "$(grep ' save -o ' "$ic/log" | cut -d' ' -f1)" c
+out=$(LOAD_FAILS=1 copy_run sha256:old sha256:new sha256:new "$list")
+ok "image copy: a failed copy tries the next one" "$(copies) $(printf '%s\n' "$out" | grep -c '^WARNING: could not copy')" "2 2"
+ok "image copy: a failure still lets the pull run" "$(printf '%s\n' "$out" | tail -n 1)" "rc=0"
+
 # put runs the commands meant for the server in a local folder that stands for /home/dev.
 mkdir -p "$tmp/put/home" "$tmp/put/src/proj/node_modules/x" "$tmp/put/src/proj/.next" "$tmp/put/src/proj/sub"
 echo a >"$tmp/put/src/proj/a.txt"; echo b >"$tmp/put/src/proj/sub/b.txt"
@@ -511,6 +556,7 @@ flow() { # PODS_CONTAINERS command
     doctor() { log doctor; }; require_user() { log require_user; }; prepare_store() { log prepare_store; }
     nested_ids_files() { log nested_files; echo "FAIL  nested"; return 1; }; nested_live_map() { log nested_live; }
     check_secrets() { :; }; running() { return 1; }; teardown() { log teardown; }; update_image() { log update_image; }
+    image_from_instance() { log image_from_instance; }
     write_unit() { log write_unit; }; systemctl() { log systemctl; }
     '"$2" >/dev/null 2>&1
   echo "$?:$(tr '\n' ' ' <"$tmp/flow.log")"
@@ -546,6 +592,7 @@ nflow() { # PODS_CONTAINERS
   L=$tmp/nf.log NF=$tmp/nf PODS_SOURCED=1 PODS_STORE=$tmp/nf PODS_CONTAINERS=$1 sh -c '. ./op-server.sh; set +e
     log() { echo "$*" >>"$L"; }
     check_secrets() { :; }; running() { return 1; }; teardown() { :; }; update_image() { log update_image; }
+    image_from_instance() { log image_from_instance; }
     nested_ids_files() { log nested_files; }; nested_live_map() { log nested_live; }
     check_image() { log "check_image $1"; }; check_home() { log check_home; }; check_proc() { log "check_proc:$1"; }
     grant_secrets() { log grant; }; prepare_dirs() { log prepare_dirs; }; start_network() { log network; }
@@ -555,7 +602,7 @@ nflow() { # PODS_CONTAINERS
   echo "$?"
 }
 ok "nested start: runs" "$(nflow 1)" 0
-ok "nested start: order" "$(cut -d' ' -f1-2 "$tmp/nf.log" | tr '\n' ' ')" "nested_files nested_live update_image check_image sha123 grant prepare_dirs check_home network run sha123 check_proc:$tmp/nf/server/proc-warning exec -d exec -d exec -d "
+ok "nested start: order" "$(cut -d' ' -f1-2 "$tmp/nf.log" | tr '\n' ' ')" "nested_files nested_live image_from_instance update_image check_image sha123 grant prepare_dirs check_home network run sha123 check_proc:$tmp/nf/server/proc-warning exec -d exec -d exec -d "
 ok "nested start: /state without setuid and devices" "$(grep -c '^run .*dst=/state,nosuid,nodev ' "$tmp/nf.log")" 1
 ok "nested start: warning kept in the store" "$(grep -c "^check_proc:$tmp/nf/server/proc-warning$" "$tmp/nf.log")" 1
 ok "nested start: orca-serve, then the Docker API and healthcheck helpers" "$(grep '^exec' "$tmp/nf.log" | tr '\n' ' ')" "exec -d --user dev orca-pods-server orca-serve exec -d --user dev orca-pods-server orca-containers exec -d --user dev orca-pods-server orca-healthchecks "

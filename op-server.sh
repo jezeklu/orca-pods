@@ -819,6 +819,52 @@ nested_image() {
   seccomp_profile >"$STORE/seccomp-nested.json"
 }
 
+# Another instance may already hold the image a pull would bring, for example after the weekly
+# rebuild. Its layers are copied first, so the pull that follows finds them and downloads only the
+# manifest and the configuration: Podman keeps one blob info cache for the user, not one per store.
+# The pull still checks the image against the registry and sets its digest. Only the host and its
+# Podman touch the stores, no container sees them. Any failure here just means a normal download.
+image_from_instance() {
+  copy_list=$(timeout 10 podman manifest inspect "$IMAGE" 2>/dev/null) || return 0
+  case "$copy_list" in
+    *'"manifests"'*) ;;
+    *) return 0 ;;
+  esac
+  copy_own=$(pod image inspect -f '{{.Digest}}' orca-pods 2>/dev/null || true)
+  # The own image is current, the pull downloads nothing anyway.
+  if [ -n "$copy_own" ]; then
+    case "$copy_list" in
+      *"\"$copy_own\""*) return 0 ;;
+    esac
+  fi
+  copy_file=$STORE/image-copy.tar
+  rm -f "$copy_file"
+  installed_instances | while read -r copy_name copy_config; do
+    [ "$copy_name" != "$INSTANCE" ] || continue
+    copy_store=$(instance_store "$copy_name" "$copy_config")
+    [ -d "$copy_store/podman" ] || continue
+    # The runroot of that instance, the way lib/common.sh names it, so its own locks apply.
+    copy_run=/run/user/$(id -u)/orca-pods-$copy_name
+    copy_digest=$(podman --root "$copy_store/podman" --runroot "$copy_run" image inspect -f '{{.Digest}}' orca-pods 2>/dev/null) || continue
+    [ -n "$copy_digest" ] || continue
+    case "$copy_list" in
+      *"\"$copy_digest\""*) ;;
+      *) continue ;;
+    esac
+    copy_id=$(podman --root "$copy_store/podman" --runroot "$copy_run" image inspect -f '{{.Id}}' orca-pods 2>/dev/null) || continue
+    echo "Copying the image from instance $copy_name, the pull then downloads only the manifest..." >&2
+    # Saved by ID, so the copy carries no name and the pull below names it.
+    if podman --root "$copy_store/podman" --runroot "$copy_run" save -o "$copy_file" "$copy_id" >/dev/null 2>&1 \
+      && pod load -q -i "$copy_file" >/dev/null 2>&1; then
+      rm -f "$copy_file"
+      break
+    fi
+    rm -f "$copy_file"
+    echo "WARNING: could not copy the image from instance $copy_name." >&2
+  done
+  return 0
+}
+
 start_server() {
   if running; then echo "The server is already running."; return 0; fi
   check_secrets
@@ -827,6 +873,7 @@ start_server() {
   teardown >/dev/null 2>&1
   set -e
   trap 'teardown; exit 1' HUP INT TERM
+  [ "$PULL" != 1 ] || image_from_instance
   update_image
   pod image exists orca-pods || { echo "Image orca-pods is missing." >&2; teardown; exit 1; }
   state_opts=""
@@ -1239,6 +1286,7 @@ pairing() {
 update_all() {
   old=""
   ! running || old=$(pod inspect -f '{{.Image}}' orca-pods-server)
+  image_from_instance
   PULL=1 update_image
   if [ -z "$old" ]; then
     echo "The server is not running, the image is used at the next start: $prog start"

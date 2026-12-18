@@ -527,7 +527,7 @@ op-server update --yes      # every instance, for example from a timer
 op-server -i work restart   # one instance
 ```
 
-Each instance keeps its own copy of the image. A start removes the images it no longer uses, `uninstall` removes its image.
+Each instance keeps its own copy of the image. A start removes the images it no longer uses, `uninstall` removes its image. When another installed instance already holds the image the registry names, for example after the weekly rebuild, `start` and `update` first copy it from that instance on the host, so the pull that follows downloads only the manifest and still checks the image against the registry. With several instances only the first one downloads a new image. Instances with `PODS_PULL=0` or another `PODS_IMAGE` copy nothing they would not pull.
 
 `update` changes nothing that would interrupt work. It ends with the running and the latest Orca version and the steps left, in this order. `status` shows the Orca versions too. The image and Orca are separate: an image never brings an Orca version, Orca lives in the container home and changes only through `orca-update`.
 
