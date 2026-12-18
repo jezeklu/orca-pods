@@ -24,7 +24,8 @@ prepare_store
 if [ "${1:-}" = clean ]; then
   pod rmi -af >/dev/null 2>&1 || true
   # Files of the container belong to mapped users.
-  pod unshare rm -rf "$STORE/home" "$STORE/state" "$STORE/test" "$PWD/.local/server-test-secrets" "$PWD/.local/server-test-secrets-other"
+  pod unshare rm -rf "$STORE/home" "$STORE/state" "$STORE/test" "$PWD/.local/server-test-secrets" "$PWD/.local/server-test-secrets-other" \
+    "$PWD/.local/server-test-src" "$PWD/.local/server-test-copy"
   echo "Test server removed."
   exit 0
 fi
@@ -75,6 +76,26 @@ else
   echo "FAIL  default start: $out"; exit 1
 fi
 ./op-server.sh test
+
+echo "--- the image of another instance, the pull downloads only the manifest"
+# A small public image stands in for the server image, two stores of the test for two instances.
+copy_in() { # instance, shell code after loading op-server.sh
+  PODS_SOURCED=1 PODS_INSTANCE=$1 PODS_IMAGE=docker.io/library/alpine:3.20 sh -c '. ./op-server.sh; set -e; prepare_store
+    installed_instances() { echo "server-test-src /dev/null"; echo "server-test-copy /dev/null"; }
+    instance_store() { echo "$PODS_STORE/$1"; }
+    '"$2"
+}
+copy_in server-test-src 'PULL=1 update_image'
+out=$(copy_in server-test-copy 'image_from_instance; pod --log-level=debug pull "$IMAGE" 2>&1; pod tag "$IMAGE" orca-pods' 2>&1)
+case "$out" in *"Copying the image from instance server-test-src"*) ;; *) echo "FAIL  the image was not copied"; exit 1 ;; esac
+case "$out" in *"Skipping blob"*"already present"*) ;; *) echo "FAIL  the pull downloaded the layers again"; exit 1 ;; esac
+src=$(copy_in server-test-src 'pod image inspect -f "{{.Id}} {{.Digest}}" orca-pods')
+dst=$(copy_in server-test-copy 'pod image inspect -f "{{.Id}} {{.Digest}}" orca-pods')
+[ -n "$src" ] && [ "$src" = "$dst" ] || { echo "FAIL  the copy differs: $src vs $dst"; exit 1; }
+[ ! -e "$PODS_STORE/server-test-copy/image-copy.tar" ] || { echo "FAIL  the archive of the copy stays"; exit 1; }
+echo "OK    the copied layers are reused, the image has the ID and digest of the registry"
+for i in server-test-src server-test-copy; do copy_in "$i" 'pod rmi -af >/dev/null 2>&1 || true'; done
+pod unshare rm -rf "$PODS_STORE/server-test-src" "$PODS_STORE/server-test-copy"
 fi
 
 # Real Orca: install, update with a live terminal, pairing, tools, crash and return.
