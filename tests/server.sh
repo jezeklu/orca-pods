@@ -4,8 +4,8 @@
 # Server role on this machine: image, isolation tests and a real Orca in the container.
 #   tests/server.sh        everything
 #   tests/server.sh image  build the image only
-#   tests/server.sh e2e    real Orca in the container only, downloads two versions
-#   tests/server.sh clean  remove the image and data of the test server
+#   tests/server.sh e2e    real Orca in the container only, two versions from the cache of the host
+#   tests/server.sh clean  remove the image, the data and the Orca releases of the test server
 # Stores into .local/server-test and never touches a regular server.
 set -eu
 cd "$(dirname "$(readlink -f "$0")")/.."
@@ -15,8 +15,9 @@ PODS_INSTANCE=server-test
 PODS_PORT=16769
 PODS_PUBLISH=16780
 PODS_PULL=0
-# Orca releases of the test stay apart from the cache of a regular server.
-XDG_CACHE_HOME="$PWD/.local/server-test-cache"
+# Orca releases of the tests stay apart from the cache of a regular server. They are shared by every
+# checkout and stay for the next run, ./test.sh clean removes them.
+XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}/orca-pods-test"
 export PODS_CONFIG PODS_STORE PODS_INSTANCE PODS_PORT PODS_PUBLISH PODS_PULL XDG_CACHE_HOME
 ROLE=server
 . lib/common.sh
@@ -151,7 +152,11 @@ cat >"$hostgit" <<'GITCONFIG'
 GITCONFIG
 chmod 600 "$hostgit"
 printf 'y\ny\nn\n' | GIT_CONFIG_GLOBAL=$hostgit PODS_SOURCED=1 sh -c '. ./op-server.sh; git_offer "$1"; git_write "$1"' sh "$STORE/git-keys"
-pod exec --user dev orca-pods-server orca-update 1.4.241
+# Both releases come from the cache of the host. The latest one is only extracted, not switched to:
+# orca-update in server-inside.sh switches to it and checks that the terminals survive.
+./op-server.sh orca-update 1.4.241 >/dev/null
+PODS_SOURCED=1 sh -c '. ./op-server.sh; orca_cached "" >/dev/null || exit 1
+  pod exec -i --user dev orca-pods-server orca-release install /home/dev/.local/share/orca-server "$ORCA_VERSION" --stdin <"$ORCA_FILE"' >/dev/null
 pod exec -i --user dev orca-pods-server bash < tests/server-inside.sh
 ./op-server.sh pair | awk 'NR==1{print "pair: " $0} NR==2{print "pair: code " substr($0,1,17) "..."}'
 # The rewritten code has to work, and a forged one must not.

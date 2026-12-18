@@ -7,8 +7,8 @@
 #   ./test.sh vm [distro…]  isolation tests in a VM, Fedora without an argument; needs QEMU
 #   ./test.sh server     server role on this machine: builds the image and runs isolation tests
 #   ./test.sh vm-server [distro…]  the same in a VM, including the server role; takes longer
-#   ./test.sh clean      remove test images and VMs, leave other images alone
-# Downloaded images stay for the next run. Fresh ones are pulled after ./test.sh clean.
+#   ./test.sh clean      remove test images, VMs and Orca releases, leave other images alone
+# Downloaded images and Orca releases stay for the next run. Fresh ones come after ./test.sh clean.
 set -eu
 cd "$(dirname "$(readlink -f "$0")")"
 case "${1:-}" in
