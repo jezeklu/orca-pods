@@ -1395,6 +1395,16 @@ ok "sign-release: names the release key" "$(grep -cxF "Release key: $release_fp"
 printf 'orca-pods %s\n' "$(cat "$tmp/key.pub")" >"$tmp/signrel/allowed_signers"
 sign_release "$tmp/key"; ok "sign-release: release key accepted" $? 0
 ok "sign-release: release key, uploaded and published" "$(grep -c '^release upload v9.8.7 \|^release edit v9.8.7 ' "$tmp/gh.log")" 2
+(cd "$tmp" && sign_release key); ok "sign-release: key path relative to the caller" $? 0
+# The signatures of the run above are still in dist/, a failed signing must not leave them behind.
+sign_release "$tmp/no-such-key"; r=$?; ok "sign-release: missing key refused" "$([ "$r" -ne 0 ] && echo yes)" yes
+ok "sign-release: missing key, no signature left" "$(find "$tmp/signrel/dist" -name '*.sig' | wc -l)" 0
+# A broken allowed_signers is not reported as a wrong key.
+echo 'orca-pods ssh-ed25519 broken' >"$tmp/signrel/allowed_signers"
+sign_release "$tmp/key"; ok "sign-release: broken allowed_signers refused" $? 1
+ok "sign-release: broken allowed_signers, nothing uploaded" "$(grep -c 'release upload' "$tmp/gh.log")" 0
+ok "sign-release: broken allowed_signers reported" "$(grep -c 'does not verify with allowed_signers' "$tmp/signrel.err")" 1
+ok "sign-release: broken allowed_signers is no key mismatch" "$(grep -c 'Signed with' "$tmp/signrel.err")" 0
 
 # Every command main dispatches is described in help, so the help does not fall behind.
 for role in server client; do

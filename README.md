@@ -571,7 +571,7 @@ echo 'orca-pods ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDXHD6ZeJbRTkk/Fz7VdrTl0q2Cl
 
 Its fingerprint is `SHA256:WKyUvoglDCAUU5y5ihiclriRkC22NoJ7nD4UOBT85oI`. Releases signed with your own key need your own line instead. The container never sees this file, so code written in the container cannot reach the host unsigned.
 
-The same line is in `allowed_signers` in the repository. `sign-release.sh` checks every signature against it before it uploads anything, so a release signed with another key is never published.
+The same line is in `allowed_signers` in the repository. `sign-release.sh` checks every signature against it before it uploads anything, so a release signed with another key is never published. A fork that releases with its own key puts its own line into `allowed_signers` and commits it before it tags the release.
 
 The private key stays on the maintainer's machine. CI builds a release but cannot publish it, see [CI/CD](#cicd).
 
