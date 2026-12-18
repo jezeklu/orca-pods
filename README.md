@@ -318,7 +318,7 @@ Each instance gets its own secrets folder, `~/.local/share/orca-pods/secrets.d/<
 | Settings | `~/.config/orca-pods/server.env` | No |
 | Instance data and image | `~/.local/share/orca-pods/<instance>/` | No |
 | Secrets | `$PODS_SECRETS_DIR` with an ACL for the container user | No |
-| Orca | Latest release into `/home/dev/.local/share/orca-server` | No |
+| Orca | Latest release, downloaded once into `~/.cache/orca-pods/orca` and extracted into `/home/dev/.local/share/orca-server` | No |
 | Start at boot | `~/.config/systemd/user/orca-pods-<instance>.service`, linger | No |
 | Follow network changes, only with `PODS_ALLOW` | `~/.config/systemd/user/refresh-orca-pods-<instance>.service` | No |
 | Git settings | The sections of your git config you confirm, into `/home/dev/.gitconfig` in the container | No |
@@ -528,6 +528,8 @@ op-server -i work restart   # one instance
 ```
 
 Each instance keeps its own copy of the image. A start removes the images it no longer uses, `uninstall` removes its image. When another installed instance already holds the image the registry names, for example after the weekly rebuild, `start` and `update` first copy it from that instance on the host, so the pull that follows downloads only the manifest and still checks the image against the registry. With several instances only the first one downloads a new image. Instances with `PODS_PULL=0` or another `PODS_IMAGE` copy nothing they would not pull.
+
+`install` and `op-server orca-update` download an Orca release once for all instances into `~/.cache/orca-pods/orca` and check its SHA-512 there. The host never runs the AppImage. It hands the file to the container on stdin, with the version it chose itself, and the container checks the SHA-512 again against the release description it reads from GitHub before it extracts it. The container cannot write to the cache or even see it. The two versions installed last stay in the cache. An image older than the script, a failed download or `orca-update` in a container terminal take the old way: the container downloads the release itself.
 
 `update` changes nothing that would interrupt work. It ends with the running and the latest Orca version and the steps left, in this order. `status` shows the Orca versions too. The image and Orca are separate: an image never brings an Orca version, Orca lives in the container home and changes only through `orca-update`.
 

@@ -6,19 +6,27 @@
 #   orca-update 1.4.251      a specific version, also the way back
 #   orca-update --no-restart install only, do not restart the server
 #   orca-update --check      print the latest version, change nothing
+#   orca-update 1.4.251 --stdin  the AppImage comes on stdin from the cache of the host
+#   orca-update --features   what this script supports, the host asks before it sends a file
 set -euo pipefail
 APP=$HOME/.local/share/orca-server
 restart=1
 check=0
+stdin=0
 want=""
+usage() { echo "Usage: orca-update [version] [--no-restart] [--check] | orca-update version --stdin [--no-restart]" >&2; exit 1; }
 for arg in "$@"; do
   case "$arg" in
     --no-restart) restart=0 ;;
     --check) check=1 ;;
+    --stdin) stdin=1 ;;
+    # An older image answers with the usage, so the host knows not to send a file.
+    --features) echo stdin; exit 0 ;;
     [0-9]*) want=$arg ;;
-    *) echo "Usage: orca-update [version] [--no-restart] [--check]" >&2; exit 1 ;;
+    *) usage ;;
   esac
 done
+if [ "$stdin" = 1 ] && { [ -z "$want" ] || [ "$check" = 1 ]; }; then usage; fi
 
 [ "$check" = 0 ] || exec orca-release version "$want"
 version=$(orca-release version "$want")
@@ -30,7 +38,13 @@ if [ "$previous" = "$version" ]; then
   exit 0
 fi
 
-orca-release install "$APP" "$version" >/dev/null
+if [ "$stdin" = 1 ]; then
+  orca-release install "$APP" "$version" --stdin >/dev/null
+else
+  orca-release install "$APP" "$version" >/dev/null
+fi
+# The rest must not read what is left of the file from the host.
+exec </dev/null
 ln -sfn "$version" "$APP/.current"
 mv -T "$APP/.current" "$APP/current"
 
