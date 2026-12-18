@@ -320,6 +320,7 @@ Each instance gets its own secrets folder, `~/.local/share/orca-pods/secrets.d/<
 | Secrets | `$PODS_SECRETS_DIR` with an ACL for the container user | No |
 | Orca | Latest release, downloaded once into `~/.cache/orca-pods/orca` and extracted into `/home/dev/.local/share/orca-server` | No |
 | Start at boot | `~/.config/systemd/user/orca-pods-<instance>.service`, linger | No |
+| Pull the images at boot, one for all instances | `~/.config/systemd/user/pull-orca-pods.service` | No |
 | Follow network changes, only with `PODS_ALLOW` | `~/.config/systemd/user/refresh-orca-pods-<instance>.service` | No |
 | Git settings | The sections of your git config you confirm, into `/home/dev/.gitconfig` in the container | No |
 
@@ -529,6 +530,8 @@ op-server -i work restart   # one instance
 
 Each instance keeps its own copy of the image. A start removes the images it no longer uses, `uninstall` removes its image. When another installed instance already holds the image the registry names, for example after the weekly rebuild, `start` and `update` first copy it from that instance on the host, so the pull that follows downloads only the manifest and still checks the image against the registry. With several instances only the first one downloads a new image. Instances with `PODS_PULL=0` or another `PODS_IMAGE` copy nothing they would not pull.
 
+At boot the instances would start together and each pull a new image. So the units of the instances wait for the user service `pull-orca-pods.service`, which runs `op-server pull-all` once per boot: it pulls the images of the instances that start at boot one after the other, so the first one downloads and the others copy. A failed pull, for example offline, does not keep the servers from starting, they start with the last image. See what it did with `journalctl --user -u pull-orca-pods`. `self-update` writes the units of all instances again, running servers keep running and use the new unit from their next start.
+
 `install` and `op-server orca-update` download an Orca release once for all instances into `~/.cache/orca-pods/orca` and check its SHA-512 there. The host never runs the AppImage. It hands the file to the container on stdin, with the version it chose itself, and the container checks the SHA-512 again against the release description it reads from GitHub before it extracts it. The container cannot write to the cache or even see it. The two versions installed last stay in the cache. An image older than the script, a failed download or `orca-update` in a container terminal take the old way: the container downloads the release itself.
 
 `update` changes nothing that would interrupt work. It ends with the running and the latest Orca version and the steps left, in this order. `status` shows the Orca versions too. The image and Orca are separate: an image never brings an Orca version, Orca lives in the container home and changes only through `orca-update`.
@@ -543,6 +546,8 @@ Each instance keeps its own copy of the image. A start removes the images it no 
 | Host script | When a release is published | `op-server self-update`, changes nothing without a valid signature |
 
 `op-server status` starts with whether the server runs, then a heading that says in one line whether anything is newer: Orca, the image, such as the weekly rebuild with security updates, or the script. Below it one line each with the command that updates it, then the paired devices and where the instance keeps its settings, data and secrets. The checks only read from GitHub and the registry. Offline, the heading names what it could not check instead of claiming everything is up to date.
+
+**From a script before v0.5.0.** The old script runs the first `self-update`, so it does not write the new units. Run `op-server units` once afterwards.
 
 **Secrets from a script before v0.4.0.** Older scripts wrote `~/.local/share/orca-pods/secrets` into the settings of every instance they installed, so all instances share its tokens. Nothing moves by itself: `op-server doctor` warns and prints the commands that move the folder to `secrets.d/<instance>`. With several instances in it, give each its own folder with only the tokens it needs. See [DEPRECATED.md](DEPRECATED.md).
 

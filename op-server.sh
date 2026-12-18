@@ -123,6 +123,9 @@ watch_unit() { # instance
   echo "refresh-orca-pods-$1.service"
 }
 WATCH_UNIT=$(watch_unit "$INSTANCE")
+# Pulls the images of all instances before they start, see pull_all. One for all instances, its name
+# also stays outside orca-pods-*.service.
+PULL_UNIT=pull-orca-pods.service
 
 # The image PATH starts in the home of dev, which dev controls. Root gets a fixed one.
 ROOT_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -1564,8 +1567,9 @@ write_unit() {
   cat >"$UNIT" <<UNITFILE
 [Unit]
 Description=orca-pods server (instance $INSTANCE)
-Wants=network-online.target
-After=network-online.target
+# Wants, not Requires: a failed pull, for example offline at boot, still lets the server start.
+Wants=network-online.target $PULL_UNIT
+After=network-online.target $PULL_UNIT
 
 [Service]
 Type=oneshot
@@ -1581,6 +1585,68 @@ KillMode=mixed
 [Install]
 WantedBy=default.target
 UNITFILE
+  pull_unit_file >"$UNIT_DIR/$PULL_UNIT"
+}
+
+# Not enabled on its own: the units of the instances pull it in. RemainAfterExit keeps it from running
+# again for every later start of an instance, which pulls its own image anyway.
+pull_unit_file() {
+  cat <<UNITFILE
+[Unit]
+Description=orca-pods image pull for all instances, before they start
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=$(readlink -f "$0") pull-all
+TimeoutStartSec=900
+UNITFILE
+}
+
+# At boot the instances would all pull a new image at the same time. This runs first and goes through
+# them one after the other, so the first one downloads the image and the others copy it, see
+# image_from_instance. Instances that do not start at boot or keep their image are skipped.
+pull_all() {
+  pull_rows=$(installed_instances)
+  pull_failed=0
+  while read -r pull_name pull_config; do
+    [ -n "$pull_name" ] || continue
+    echo "=== $pull_name"
+    if ! systemctl --user -q is-enabled "orca-pods-$pull_name.service" 2>/dev/null; then
+      echo "Does not start at boot, skipped."
+    elif ! for_instance "$pull_name" "$pull_config" pull_instance </dev/null; then
+      echo "WARNING: could not pull the image of instance $pull_name, it starts with the last one." >&2
+      pull_failed=$((pull_failed + 1))
+    fi
+  done <<ROWS
+$pull_rows
+ROWS
+  [ "$pull_failed" -eq 0 ]
+}
+
+pull_instance() {
+  [ "$PULL" = 1 ] || { echo "PODS_PULL=0, skipped."; return 0; }
+  prepare_store
+  image_from_instance
+  update_image
+}
+
+# Units of every installed instance as this script writes them, after a self-update for example.
+# Running servers keep running, the new units count from their next start.
+write_units() {
+  units_rows=$(installed_instances)
+  [ -n "$units_rows" ] || return 0
+  while read -r units_name units_config; do
+    [ -n "$units_name" ] || continue
+    for_instance "$units_name" "$units_config" write_unit </dev/null \
+      || echo "WARNING: could not write the unit of instance $units_name." >&2
+  done <<ROWS
+$units_rows
+ROWS
+  systemctl --user daemon-reload
+  echo "Units written for: $(printf '%s\n' "$units_rows" | cut -d' ' -f1 | paste -sd, - | sed 's/,/, /g')."
 }
 
 # Also while its ExecStart runs, which is when start sets up the service below.
@@ -1700,6 +1766,11 @@ uninstall_server() {
   remove_watch
   systemctl --user disable --now "orca-pods-$INSTANCE.service" 2>/dev/null || true
   rm -f "$UNIT"
+  # The last instance takes the pull service along.
+  if [ -z "$(installed_instances)" ]; then
+    systemctl --user stop "$PULL_UNIT" 2>/dev/null || true
+    rm -f "$UNIT_DIR/$PULL_UNIT"
+  fi
   systemctl --user daemon-reload 2>/dev/null || true
   locked teardown
   # Every instance has its own image store, so this removes no image another instance uses.
@@ -2061,6 +2132,11 @@ Updates
                       Without -i every running instance, after a question.
   self-update         Replace this script with the latest release, only when its
                       signature matches allowed_signers next to the settings.
+  units               Write the systemd units of every instance again, as this
+                      script does. self-update does it by itself.
+  pull-all            What $PULL_UNIT runs at boot before the
+                      instances start: their images one after the other, so a
+                      new image is downloaded once and copied to the others.
   version             Version of this script. status tells when a newer release
                       or a newer image is available.
 
@@ -2329,13 +2405,16 @@ main() {
   case "${1:-}" in
     ""|help|-h|--help) usage; return ;;
     doctor) doctor_cmd; return ;;
-    packages|self-update|version|create|instances|rename-instance)
+    packages|self-update|version|create|instances|rename-instance|pull-all|units)
       [ -z "$SELECTED" ] || { echo "$1 takes no -i, it is not about one instance." >&2; exit 1; } ;;
     install|uninstall|start|stop|cleanup|restart|refresh|watch|status|login|shell|put|pair|unpair|rename-device|update|orca-update|test)
       require_default "$1" ;;
   esac
   [ "${1:-}" != packages ] || { packages_cmd "$SERVER_PACKAGES"; return; }
   [ "${1:-}" != instances ] || { list_instances; return; }
+  # About all instances, so no store of the default one is created.
+  [ "${1:-}" != pull-all ] || { require_user; pull_all; return; }
+  [ "${1:-}" != units ] || { require_user; write_units; return; }
   [ "${1:-}" != create ] || { require_user; create_instance "${2:-}"; return; }
   [ "${1:-}" != rename-instance ] || { require_user; rename_instance "${2:-}" "${3:-}"; return; }
   require_user
@@ -2357,7 +2436,8 @@ main() {
     rename-device) shift; rename_device "$@" ;;
     update) update_all ;;
     orca-update) shift; orca_update "$@" ;;
-    self-update) self_update; restart_watches ;;
+    # The new script writes the units, this one would write its own.
+    self-update) self_update; "$(readlink -f "$0")" units; restart_watches ;;
     version) echo "$prog $VERSION" ;;
     test) shift; locked run_tests "$@" ;;
     *) echo "Unknown command: $1. Run: $prog help" >&2; exit 1 ;;
