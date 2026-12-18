@@ -17,6 +17,7 @@ Everything in the repository is in English: code, comments, script output, docum
 - `test.sh`, `tests/`: all tests, see below.
 - `orca.yaml`: the archive script Orca runs before it deletes a worktree. It removes `.local/`, whose test files belong to mapped users.
 - `sign-release.sh`: on the host, signs and publishes the release CI drafted for a tag. Signing never moves into CI.
+- `allowed_signers`: the public release key. `sign-release.sh` and the unit tests read it, the README shows the same line to users.
 - `DEPRECATED.md`: what is kept only for compatibility and when it can go, see [CONTRIBUTING.md](CONTRIBUTING.md#deprecations).
 
 ## Code style
