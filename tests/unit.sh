@@ -519,6 +519,56 @@ watch_setup 'git.internal.example:443' active >/dev/null
 ok "watch unit: unchanged, only started" "$(cat "$wx/log")" "--user start --no-block refresh-orca-pods-server.service"
 watch_setup '' active >/dev/null
 ok "watch unit: gone with PODS_ALLOW" "$(test -e "$wu" && echo there):$(grep -c disable "$wx/log")" ":1"
+
+# The pull service: one for all instances, outside installed_instances, pulled in by every unit.
+px=$tmp/pull-unit; mkdir -p "$px/systemd/user" "$px/orca-pods"
+pu=$px/systemd/user/pull-orca-pods.service
+pm=$px/systemd/user/orca-pods-server.service
+ok "pull unit: written with the unit, no instance of its own" \
+  "$(XDG_CONFIG_HOME=$px PODS_SOURCED=1 sh -c '. ./op-server.sh; write_unit; installed_instances | cut -d" " -f1')" server
+ok "pull unit: wanted and waited for, not required" \
+  "$(grep -c -x -e 'Wants=network-online.target pull-orca-pods.service' -e 'After=network-online.target pull-orca-pods.service' "$pm"):$(grep -c '^Requires' "$pm")" "2:0"
+ok "pull unit: runs pull-all once, not enabled" \
+  "$(grep -c -x -e 'ExecStart=/.* pull-all' -e 'Type=oneshot' -e 'RemainAfterExit=yes' "$pu"):$(grep -c Install "$pu")" "3:0"
+pull_inst() { # name enabled? PODS_PULL
+  printf 'PODS_PULL=%s\n' "$3" >"$px/orca-pods/$1.env"
+  printf '[Service]\nEnvironment=PODS_CONFIG=%s\nEnvironment=PODS_INSTANCE=%s\n' "$px/orca-pods/$1.env" "$1" \
+    >"$px/systemd/user/orca-pods-$1.service"
+  [ "$2" = no ] || echo "orca-pods-$1.service" >>"$px/enabled"
+}
+pull_run() { # function, failing instance
+  XDG_CONFIG_HOME=$px PODS_SOURCED=1 F=$2 E=$px/enabled sh -c '. ./op-server.sh; set +e
+    systemctl() { case "$*" in "--user -q is-enabled "*) grep -qx "$4" "$E" ;; esac; }
+    for_instance() { echo "for $1 $2 $3"; [ "$1" != "$F" ]; }
+    "$1"; echo "rc=$?"' sh "$1" 2>&1
+}
+rm -f "$pm"; : >"$px/enabled"
+pull_inst a yes 1; pull_inst b no 1; pull_inst c yes 1
+ok "pull-all: enabled instances one after the other, the others skipped" "$(pull_run pull_all '')" "=== a
+for a $px/orca-pods/a.env pull_instance
+=== b
+Does not start at boot, skipped.
+=== c
+for c $px/orca-pods/c.env pull_instance
+rc=0"
+ok "pull-all: a failure goes on with the next and fails at the end" "$(pull_run pull_all a | tr '\n' '|')" \
+  "=== a|for a $px/orca-pods/a.env pull_instance|WARNING: could not pull the image of instance a, it starts with the last one.|=== b|Does not start at boot, skipped.|=== c|for c $px/orca-pods/c.env pull_instance|rc=1|"
+pull_one() { # PODS_PULL
+  PODS_SOURCED=1 PODS_PULL=$1 PODS_STORE=$tmp/pull-store sh -c '. ./op-server.sh; set +e
+    image_from_instance() { echo copy; }; update_image() { echo pull; }; pull_instance' 2>&1
+}
+ok "pull-all: an instance copies, then pulls" "$(pull_one 1 | tr '\n' ' ')" "copy pull "
+ok "pull-all: PODS_PULL=0 keeps its image" "$(pull_one 0)" "PODS_PULL=0, skipped."
+ok "pull-all: no store of the default instance" "$(XDG_CONFIG_HOME=$px PODS_STORE=$tmp/pull-def PODS_SOURCED=1 sh -c '. ./op-server.sh
+  pull_all() { :; }; main pull-all'; test -e "$tmp/pull-def" && echo created)" ""
+out=$(XDG_CONFIG_HOME=$px PODS_SOURCED=1 sh -c 'unset PODS_CONFIG; . ./op-server.sh; main pull-all' sh -i a 2>&1)
+ok "pull-all: takes no -i" "$?:$out" "1:pull-all takes no -i, it is not about one instance."
+# units: every installed instance again, with its own settings, then one reload.
+ok "units: every instance, then a reload" "$(pull_run write_units '' | tr '\n' '|')" \
+  "for a $px/orca-pods/a.env write_unit|for b $px/orca-pods/b.env write_unit|for c $px/orca-pods/c.env write_unit|Units written for: a, b, c.|rc=0|"
+rm -f "$px"/systemd/user/orca-pods-*.service
+ok "units: nothing without an instance" "$(pull_run write_units '')" "rc=0"
+ok "self-update: the new script writes the units" "$(grep -c '^    self-update) self_update; "$(readlink -f "$0")" units; restart_watches ;;$' op-server.sh)" 1
 for v in 10.0.0.5 255.255.255.255; do allow_run '' "is_ipv4 $v"; ok "ipv4: $v" $? 0; done
 for v in 10.0.0 10.0.0.256 a.b.c.d 1.2.3.4.5; do allow_run '' "is_ipv4 $v"; ok "ipv4: $v is not" $? 1; done
 
@@ -1198,6 +1248,19 @@ out=$(L=$tmp/un.log PODS_SOURCED=1 sh -c '. ./op-server.sh; set +e
   systemctl() { :; }; teardown() { echo teardown >>"$L"; }; pod() { echo "pod $*" >>"$L"; }; uninstall_server' 2>&1)
 ok "uninstall: removes the image after the containers" "$(cat "$tmp/un.log")" "teardown
 pod rmi -af"
+# The pull service goes with the last instance.
+ulx=$tmp/ulx; mkdir -p "$ulx/systemd/user"
+un_last() { # other instance left?
+  : >"$ulx/systemd/user/pull-orca-pods.service"
+  : >"$ulx/systemd/user/orca-pods-server.service"
+  [ "$1" = no ] || printf '[Service]\nEnvironment=PODS_INSTANCE=gh\n' >"$ulx/systemd/user/orca-pods-gh.service"
+  XDG_CONFIG_HOME=$ulx PODS_SOURCED=1 sh -c '. ./op-server.sh; set +e
+    systemctl() { :; }; teardown() { :; }; pod() { :; }; uninstall_server' >/dev/null 2>&1
+  test -e "$ulx/systemd/user/pull-orca-pods.service" && echo kept
+  rm -f "$ulx"/systemd/user/*.service
+}
+ok "uninstall: the pull service stays for another instance" "$(un_last yes)" kept
+ok "uninstall: the last instance removes the pull service" "$(un_last no)" ""
 case "$out" in "Service and image removed."*) r=ok ;; *) r=bad ;; esac; ok "uninstall: says the image is gone" "$r" ok
 # What uninstall keeps, with the commands to delete it. Shared secrets stay out of them.
 ux=$tmp/ux

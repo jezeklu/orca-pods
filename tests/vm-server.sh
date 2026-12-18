@@ -31,6 +31,9 @@ export PODS_CONFIG="$cfg"
 for kind in github git env ca; do [ -d "$sec/$kind" ]; done
 [ "$(systemctl --user is-active orca-pods-server-test.service)" = active ]
 grep -qx 'KillMode=mixed' "$HOME/.config/systemd/user/orca-pods-server-test.service"
+# The pull service ran before the server, PODS_PULL=0 kept the image.
+[ "$(systemctl --user is-active pull-orca-pods.service)" = active ]
+journalctl --user -u pull-orca-pods.service | grep -q 'PODS_PULL=0, skipped.'
 systemctl --user stop orca-pods-server-test.service
 PODS_SOURCED=1 sh -c '. ./op-server.sh; prepare_store; ! running'
 systemctl --user start orca-pods-server-test.service
@@ -88,4 +91,5 @@ systemctl --user stop orca-pods-server-test.service
 ./op-server.sh uninstall
 [ ! -e "$HOME/.config/systemd/user/$watch" ]
 [ ! -e "$HOME/.config/systemd/user/orca-pods-server-test.service" ]
+[ ! -e "$HOME/.config/systemd/user/pull-orca-pods.service" ]
 echo "RESULT systemd: all OK"
