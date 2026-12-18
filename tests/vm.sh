@@ -32,6 +32,8 @@ case "${PODS_CONTAINERS:-}" in
 esac
 SSH_PORT=20222
 SEED_PORT=20280
+# The Orca releases of tests/server.sh, shared with it and sent into every VM of the server role.
+ORCA_TEST_CACHE=${XDG_CACHE_HOME:-$HOME/.cache}/orca-pods-test
 
 if [ "${1:-}" = clean ]; then
   rm -rf "$VM"
@@ -169,6 +171,9 @@ CFG
   git ls-files -z --cached --others --exclude-standard \
     | tar c --null -T - \
     | vm_ssh 'mkdir -p repo && tar x -C repo'
+  if [ -n "${PODS_VM_SERVER:-}" ] && [ -d "$ORCA_TEST_CACHE" ]; then
+    tar c -C "$ORCA_TEST_CACHE" . | vm_ssh 'mkdir -p .cache/orca-pods-test && tar x -C .cache/orca-pods-test'
+  fi
   rc=0
   { [ -z "${PODS_VM_SERVER:-}" ] || echo "export PODS_VM_SERVER=1"
     [ -z "${PODS_CONTAINERS:-}" ] || echo "export PODS_CONTAINERS=1"
@@ -180,6 +185,15 @@ CFG
   fi
   return "$rc"
 }
+
+# Downloaded and checked once here instead of in every VM. The host only hashes them, as op-server does.
+if [ -n "${PODS_VM_SERVER:-}" ]; then
+  for version in 1.4.241 ""; do
+    PODS_CONFIG=/dev/null PODS_STORE=$PWD/.local PODS_INSTANCE=server-test XDG_CACHE_HOME=$ORCA_TEST_CACHE \
+      PODS_SOURCED=1 sh -c '. ./op-server.sh; orca_cached "$1"' sh "$version" \
+      || echo "WARNING: Orca ${version:-latest} is not in the cache, the VM downloads it itself."
+  done
+fi
 
 fails=0
 [ "$#" -gt 0 ] || set -- fedora

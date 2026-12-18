@@ -9,6 +9,9 @@ sudo loginctl enable-linger "$(id -un)"
 PODS_ALLOW="allowed.internal.example:20280"
 export PODS_ALLOW
 tests/server.sh
+# install takes Orca from the releases tests/vm.sh sent, like tests/server.sh did.
+XDG_CACHE_HOME=$HOME/.cache/orca-pods-test
+export XDG_CACHE_HOME
 cfg=$PWD/.local/vm-server.env
 sec=$PWD/.local/vm-secrets
 mkdir -p "$sec"

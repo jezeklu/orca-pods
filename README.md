@@ -612,10 +612,10 @@ Everything runs locally. GitHub Actions runs the unit and distribution tests and
 PODS_CONTAINERS=1 ./test.sh server  # the same with containers inside, needs the larger range
 PODS_CONTAINERS=1 ./test.sh vm-server [distro]  # the same in a VM, which adds the range doctor prints
 ./test.sh vm-server [distro]  # the same in a VM, including the systemd unit
-./test.sh clean        # remove test images and VMs, leave other images alone
+./test.sh clean        # remove test images, VMs and Orca releases, leave other images alone
 ```
 
-Downloaded images stay for the next run. The server role needs about 11 GB, `vm-server` up to 14 GB per running VM. VMs are deleted after the test, their base images stay in `.local/`.
+Downloaded images stay for the next run. The Orca releases of the server tests stay in `~/.cache/orca-pods-test`, shared by every checkout and apart from the cache of a regular server: a run downloads only a release it does not have yet, the two it used last stay. `vm-server` downloads and checks them once on this machine and sends them into each VM. The server role needs about 11 GB, `vm-server` up to 14 GB per running VM. VMs are deleted after the test, their base images stay in `.local/`.
 
 Files of the test containers in `.local/` belong to mapped users, so a plain `rm -rf` fails on them. Remove the folder with `podman unshare rm -rf .local`. In a worktree of [Orca](https://orca.dev), the archive script in `orca.yaml` does that before Orca deletes the worktree. Set **Command source & orca.yaml** in Settings → Repository to **orca.yaml only**, otherwise Orca ignores the file.
 
