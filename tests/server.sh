@@ -15,7 +15,9 @@ PODS_INSTANCE=server-test
 PODS_PORT=16769
 PODS_PUBLISH=16780
 PODS_PULL=0
-export PODS_CONFIG PODS_STORE PODS_INSTANCE PODS_PORT PODS_PUBLISH PODS_PULL
+# Orca releases of the test stay apart from the cache of a regular server.
+XDG_CACHE_HOME="$PWD/.local/server-test-cache"
+export PODS_CONFIG PODS_STORE PODS_INSTANCE PODS_PORT PODS_PUBLISH PODS_PULL XDG_CACHE_HOME
 ROLE=server
 . lib/common.sh
 
@@ -25,7 +27,7 @@ if [ "${1:-}" = clean ]; then
   pod rmi -af >/dev/null 2>&1 || true
   # Files of the container belong to mapped users.
   pod unshare rm -rf "$STORE/home" "$STORE/state" "$STORE/test" "$PWD/.local/server-test-secrets" "$PWD/.local/server-test-secrets-other" \
-    "$PWD/.local/server-test-src" "$PWD/.local/server-test-copy"
+    "$PWD/.local/server-test-src" "$PWD/.local/server-test-copy" "$XDG_CACHE_HOME"
   echo "Test server removed."
   exit 0
 fi
@@ -199,6 +201,20 @@ echo "OK    status shows the running and the available Orca"
 ./op-server.sh orca-update >/dev/null
 ./op-server.sh status | grep -qx "  Orca      $latest, up to date" || { echo "FAIL  status after orca-update"; exit 1; }
 echo "OK    orca-update switches to the latest Orca"
+cache=$XDG_CACHE_HOME/orca-pods/orca
+[ -s "$cache/1.4.241/orca-linux.AppImage" ] && [ -s "$cache/$latest/orca-linux.AppImage" ] \
+  || { echo "FAIL  the releases are not in the cache of the host"; exit 1; }
+echo "OK    the host keeps both releases in its cache"
+# Without the extracted copy in the home the container has to use the file the host sends.
+pod exec --user dev orca-pods-server sh -c 'rm -rf ~/.local/share/orca-server/1.4.241'
+case "$(./op-server.sh orca-update 1.4.241)" in
+  *"Orca 1.4.241 from the cache"*) ;;
+  *) echo "FAIL  the second install did not come from the cache"; exit 1 ;;
+esac
+./op-server.sh status | grep -qx "  Orca      1.4.241, $latest available: op-server.sh orca-update" \
+  || { echo "FAIL  Orca from the cache does not run"; exit 1; }
+echo "OK    the container extracts and runs a release from the cache of the host"
+./op-server.sh orca-update >/dev/null
 if ./op-server.sh orca-update '1.4;id' >/dev/null 2>&1; then echo "FAIL  invalid version accepted"; exit 1; fi
 echo "OK    invalid version rejected"
 

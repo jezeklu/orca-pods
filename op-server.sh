@@ -114,6 +114,9 @@ UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 # Where -i and create look for the settings of an instance.
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/orca-pods"
 UNIT="$UNIT_DIR/orca-pods-$INSTANCE.service"
+# Orca releases the host downloads once for all instances, see orca_install.
+ORCA_RELEASES=https://github.com/stablyai/orca/releases
+ORCA_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/orca-pods/orca"
 # Follows network changes for PODS_ALLOW. The name stays outside orca-pods-*.service, which is what
 # installed_instances reads.
 watch_unit() { # instance
@@ -1252,7 +1255,93 @@ orca_update() {
     *[!0-9.]*|.*|*.|*..*) echo "Usage: $prog orca-update [version such as 1.4.255]" >&2; exit 1 ;;
   esac
   echo "Installing Orca ${1:-latest}, terminals keep running..."
-  pod exec --user dev orca-pods-server orca-update ${1:+"$1"}
+  orca_install "${1:-}"
+}
+
+# Versions become folder names in the cache and URLs, so only digits and single dots.
+orca_version_ok() { # version
+  case "$1" in
+    ""|*[!0-9.]*|.*|*.|*..*) return 1 ;;
+  esac
+}
+
+# Sets ORCA_VERSION and ORCA_SUM, the SHA-512 in base64, from the release description on GitHub.
+orca_describe() { # [version]
+  if [ -n "$1" ]; then
+    orca_url=$ORCA_RELEASES/download/v$1/latest-linux.yml
+  else
+    orca_url=$ORCA_RELEASES/latest/download/latest-linux.yml
+  fi
+  orca_yml=$(curl -fsSL --retry 3 "$orca_url") || { echo "Cannot read the Orca release description from GitHub." >&2; return 1; }
+  ORCA_VERSION=$(printf '%s\n' "$orca_yml" | awk '/^version:/{print $2; exit}')
+  ORCA_SUM=$(printf '%s\n' "$orca_yml" | awk '/^sha512:/{print $2; exit}')
+  if ! orca_version_ok "$ORCA_VERSION"; then
+    echo "Unexpected version in the Orca release description." >&2
+    return 1
+  fi
+  case "$ORCA_SUM" in
+    ""|*[!A-Za-z0-9+/=]*) echo "Unexpected SHA-512 in the Orca release description." >&2; return 1 ;;
+  esac
+}
+
+orca_sum_ok() { # file, SHA-512 in base64
+  orca_expected=$(printf '%s' "$2" | base64 -d | od -An -v -tx1 | tr -d ' \n') || return 1
+  [ -n "$orca_expected" ] && [ "$(sha512sum "$1" | cut -d ' ' -f 1)" = "$orca_expected" ]
+}
+
+# Sets ORCA_FILE to a checked AppImage in the cache, downloads it only when it is missing or broken.
+# The host only downloads and hashes it, it never runs it.
+orca_cached() { # [version]
+  orca_describe "$1" || return 1
+  orca_dir=$ORCA_CACHE/$ORCA_VERSION
+  ORCA_FILE=$orca_dir/orca-linux.AppImage
+  if [ -f "$ORCA_FILE" ] && orca_sum_ok "$ORCA_FILE" "$ORCA_SUM"; then
+    echo "Orca $ORCA_VERSION from the cache in $ORCA_CACHE."
+  else
+    mkdir -p "$orca_dir" || return 1
+    orca_part=$(mktemp "$orca_dir/.part.XXXXXX") || return 1
+    if ! curl -fL --retry 3 -o "$orca_part" "$ORCA_RELEASES/download/v$ORCA_VERSION/orca-linux.AppImage" \
+      || ! orca_sum_ok "$orca_part" "$ORCA_SUM"; then
+      rm -f "$orca_part"
+      rmdir "$orca_dir" 2>/dev/null || true
+      echo "Could not download Orca $ORCA_VERSION, or its SHA-512 does not match." >&2
+      return 1
+    fi
+    mv "$orca_part" "$ORCA_FILE" || { rm -f "$orca_part"; return 1; }
+  fi
+  # A version that is not pruned costs only disk space, the install goes on.
+  orca_cache_keep "$ORCA_VERSION" || echo "WARNING: could not remove old Orca versions from $ORCA_CACHE." >&2
+}
+
+# The two versions installed last stay, like the current and the previous one in each instance.
+orca_cache_keep() { # version
+  orca_recent=$ORCA_CACHE/recent
+  { echo "$1"; grep -Fvx "$1" "$orca_recent" 2>/dev/null | head -n 1; } >"$orca_recent.new"
+  mv "$orca_recent.new" "$orca_recent"
+  for orca_old in "$ORCA_CACHE"/[0-9]*; do
+    [ -d "$orca_old" ] || continue
+    grep -Fqx "${orca_old##*/}" "$orca_recent" || rm -rf "$orca_old"
+  done
+}
+
+# The host downloads a release once for all instances and sends it on stdin. The container checks it
+# again against the description it reads from GitHub itself and extracts it. Data only goes in: the
+# host never runs the AppImage and takes no version or path from the container.
+orca_install() { # version or "", more orca-update options
+  orca_want=$1
+  shift
+  # DEPRECATED(orca-stdin): an image before v0.5.0 cannot take the file, see DEPRECATED.md.
+  if [ "$(pod exec --user dev orca-pods-server orca-update --features 2>/dev/null)" != stdin ]; then
+    echo "WARNING: the image is older than this script, the server downloads Orca itself. Update the image: $prog update" >&2
+    pod exec --user dev orca-pods-server orca-update "$@" ${orca_want:+"$orca_want"}
+    return
+  fi
+  if ! orca_cached "$orca_want"; then
+    echo "WARNING: Orca could not go through the cache in $ORCA_CACHE, the server downloads it itself." >&2
+    pod exec --user dev orca-pods-server orca-update "$@" ${orca_want:+"$orca_want"}
+    return
+  fi
+  pod exec -i --user dev orca-pods-server orca-update "$@" --stdin "$ORCA_VERSION" <"$ORCA_FILE"
 }
 
 restart_server() {
@@ -1584,7 +1673,7 @@ install_server() {
   systemctl --user start "orca-pods-$INSTANCE.service"
   # The start did it already, unless the server was running.
   setup_watch
-  pod exec --user dev orca-pods-server orca-update --no-restart
+  orca_install "" --no-restart
   # The server runs without git settings too, so the rest of the install still happens.
   git_setup || echo "WARNING: the git settings were not copied completely. Run again: $prog install" >&2
   if ! loginctl enable-linger "$(id -un)" 2>/dev/null; then

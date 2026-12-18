@@ -254,6 +254,76 @@ out=$(LOAD_FAILS=1 copy_run sha256:old sha256:new sha256:new "$list")
 ok "image copy: a failed copy tries the next one" "$(copies) $(printf '%s\n' "$out" | grep -c '^WARNING: could not copy')" "2 2"
 ok "image copy: a failure still lets the pull run" "$(printf '%s\n' "$out" | tail -n 1)" "rc=0"
 
+# Orca goes through the cache of the host: one download for all instances, checked on the host and
+# again in the container, and the old way for an image without --stdin or a failed download.
+oc=$tmp/orca-cache
+mkdir -p "$oc"
+printf 'fake appimage\n' >"$oc/app"
+b64_sum() { # file, prints its SHA-512 in base64 like latest-linux.yml
+  # shellcheck disable=SC2059 # the format is the octal escapes awk writes
+  printf "$(sha512sum "$1" | cut -d ' ' -f 1 | awk '{
+    for (i = 1; i < length($0); i += 2)
+      printf "\\%03o", (index("0123456789abcdef", substr($0, i, 1)) - 1) * 16 + index("0123456789abcdef", substr($0, i + 1, 1)) - 1
+  }')" | base64 | tr -d '\n'
+}
+orca_yml() { # version, sha512; the indented sum of the file list must not count
+  printf 'version: %s\nfiles:\n  - url: orca-linux.AppImage\n    sha512: AAAA\n    size: 1\nsha512: %s\n' "$1" "$2" >"$oc/yml"
+}
+orca_run() { # answer to --features, version
+  : >"$oc/log"
+  rm -f "$oc/got"
+  OC=$oc FEAT=$1 XDG_CACHE_HOME=$oc/cache PODS_SOURCED=1 sh -c '. ./op-server.sh; set +e
+    curl() { echo "curl $*" >>"$OC/log"; case "$*" in *.yml) cat "$OC/yml" ;; *) while [ "$1" != -o ]; do shift; done; cp "$OC/app" "$2" ;; esac; }
+    pod() { echo "pod $*" >>"$OC/log"; case "$*" in *--features*) [ -z "$FEAT" ] || echo "$FEAT" ;; *--stdin*) cat >"$OC/got" ;; esac; }
+    orca_install "$1" --no-restart' sh "$2" >/dev/null 2>&1
+}
+downloads() { grep -c -- ' -o ' "$oc/log"; }
+cached=$oc/cache/orca-pods/orca
+
+orca_yml 1.4.300 "$(b64_sum "$oc/app")"
+orca_run stdin ""
+ok "orca cache: the latest description" "$(grep -c 'releases/latest/download/latest-linux.yml$' "$oc/log")" 1
+ok "orca cache: first instance downloads" "$(downloads)" 1
+ok "orca cache: the file goes on stdin" "$(cat "$oc/got")" "fake appimage"
+ok "orca cache: the host names the version" "$(grep -c -- '^pod exec -i --user dev orca-pods-server orca-update --no-restart --stdin 1.4.300$' "$oc/log")" 1
+orca_run stdin ""
+ok "orca cache: second instance downloads nothing" "$(downloads)" 0
+ok "orca cache: second instance gets the file" "$(cat "$oc/got")" "fake appimage"
+
+echo broken >"$cached/1.4.300/orca-linux.AppImage"
+orca_run stdin ""
+ok "orca cache: a broken file is downloaded again" "$(downloads) $(cat "$cached/1.4.300/orca-linux.AppImage")" "1 fake appimage"
+
+orca_yml 1.4.301 "$(b64_sum "$oc/yml")"
+orca_run stdin ""
+ok "orca cache: wrong SHA-512, the server downloads itself" "$(grep -c -- '^pod exec --user dev orca-pods-server orca-update --no-restart$' "$oc/log")" 1
+ok "orca cache: wrong SHA-512, nothing sent or kept" "$(grep -c -- '--stdin' "$oc/log"; [ ! -e "$cached/1.4.301" ] && echo gone)" "0
+gone"
+
+orca_yml '1.4;id' "$(b64_sum "$oc/app")"
+orca_run stdin ""
+ok "orca cache: odd version in the description refused" "$(downloads; grep -c -- '--stdin' "$oc/log")" "0
+0"
+
+orca_yml 1.4.241 "$(b64_sum "$oc/app")"
+orca_run "" 1.4.241
+ok "orca cache: older image, no download on the host" "$(grep -c '^curl' "$oc/log")" 0
+ok "orca cache: older image downloads itself" "$(grep -c -- '^pod exec --user dev orca-pods-server orca-update --no-restart 1.4.241$' "$oc/log")" 1
+orca_run stdin 1.4.241
+ok "orca cache: a given version" "$(grep -c 'releases/download/v1.4.241/latest-linux.yml$' "$oc/log"; grep -c -- '--stdin 1.4.241$' "$oc/log")" "1
+1"
+
+orca_yml 1.4.302 "$(b64_sum "$oc/app")"
+orca_run stdin ""
+ok "orca cache: the two versions installed last stay" "$(ls "$cached" | tr '\n' ' ')" "1.4.241 1.4.302 recent "
+
+# The container side checks its arguments before it touches the network.
+ok "orca-update: features" "$(bash server/bin/orca-update --features)" stdin
+bash server/bin/orca-update --stdin 2>/dev/null; ok "orca-update: --stdin needs a version" $? 1
+bash server/bin/orca-update --check --stdin 1.4.300 2>/dev/null; ok "orca-update: --stdin with --check refused" $? 1
+bash image/bin/orca-release install "$tmp/none" "" --stdin 2>/dev/null; ok "orca-release: --stdin needs a version" $? 1
+bash image/bin/orca-release install "$tmp/none" 1.4.300 --other 2>/dev/null; ok "orca-release: unknown option refused" $? 1
+
 # put runs the commands meant for the server in a local folder that stands for /home/dev.
 mkdir -p "$tmp/put/home" "$tmp/put/src/proj/node_modules/x" "$tmp/put/src/proj/.next" "$tmp/put/src/proj/sub"
 echo a >"$tmp/put/src/proj/a.txt"; echo b >"$tmp/put/src/proj/sub/b.txt"
