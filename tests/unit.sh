@@ -903,6 +903,29 @@ ok "client: machine id readable by the container" "$(stat -c %a "$tmp/mid-open/m
 ok "client: machine id is not the host's" "$([ "$first" = "$(cat /etc/machine-id 2>/dev/null)" ] && echo host)" ""
 ok "client: no machine id of the host mounted" "$(grep -n 'src=/etc/machine-id\|/etc/machine-id:/' op-client.sh op-server.sh)" ""
 
+# login checks the runroot before any Podman command, Podman would create it and block the next start.
+login_run() { # state of the container, [runroot to create]
+  rm -rf "$tmp/login-run" "$tmp/login.log"
+  [ -z "${2:-}" ] || mkdir -p "$tmp/login-run"
+  LOGIN_DIR=$tmp LOGIN_STATE=$1 PODS_SOURCED=1 sh -c '. ./op-client.sh; RUNROOT=$LOGIN_DIR/login-run
+    pod() { echo "$*" >>"$LOGIN_DIR/login.log"; [ "$1" != container ] || echo "$LOGIN_STATE"; }
+    tailscale_login' 2>"$tmp/login.err" >/dev/null
+}
+login_run true
+ok "client: login while closed fails" $? 1
+case "$(cat "$tmp/login.err")" in "The client is not running. Start it with "*" login from a second terminal.") r=ok ;; *) r=bad ;; esac
+ok "client: login while closed says so" "$r" ok
+ok "client: login while closed runs no Podman" "$(cat "$tmp/login.log" 2>/dev/null)" ""
+ok "client: login while closed leaves no runroot" "$([ -e "$tmp/login-run" ] && echo left)" ""
+login_run "" left
+ok "client: login with leftover state fails" $? 1
+case "$(cat "$tmp/login.err")" in *"running or left state behind"*) r=ok ;; *) r=bad ;; esac
+ok "client: login with leftover state points to cleanup" "$r" ok
+ok "client: login with leftover state runs no exec" "$(grep -c '^exec' "$tmp/login.log")" 0
+login_run true left
+ok "client: login while running succeeds" $? 0
+ok "client: login while running brings Tailscale up" "$(grep -c '^exec orca-pods-client tailscale up' "$tmp/login.log")" 1
+
 # The git settings are copied into the container home at install, no git config of the host is mounted.
 ok "no git config of the host mounted" "$(grep -n -e '\.gitconfig:' -e 'HOME/\.gitconfig' op-server.sh op-client.sh lib/common.sh dev.sh)" ""
 
