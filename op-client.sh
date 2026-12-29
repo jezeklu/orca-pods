@@ -297,11 +297,24 @@ run_client() {
   wait "$!"
 }
 
-tailscale_login() {
-  [ -e "$RUNROOT" ] || { echo "The client is not running. Start it with $prog, then run $prog login from a second terminal." >&2; exit 1; }
+require_running() { # command
+  [ -e "$RUNROOT" ] || { echo "The client is not running. Start it with $prog, then run $prog $1 from a second terminal." >&2; exit 1; }
   client_running || require_free
+}
+
+tailscale_login() {
+  require_running login
   pod exec orca-pods-client tailscale up --hostname=orca-pods-client \
-    --advertise-tags=tag:orca-client --accept-dns=false --shields-up
+    --advertise-tags=tag:orca-client --accept-dns=false --shields-up && return
+  echo "If Tailscale reports that the device already exists, log out first: $prog logout" >&2
+  exit 1
+}
+
+tailscale_logout() {
+  require_running logout
+  pod exec orca-pods-client tailscale logout || { echo "Tailscale logout failed." >&2; exit 1; }
+  echo "Logged out of Tailscale. Log in again, also with another account: $prog login"
+  echo "The old device may stay listed in the Tailscale admin console, remove it there."
 }
 
 usage() {
@@ -318,6 +331,8 @@ Everything it starts is removed when Orca exits.
 
 While the client runs, from a second terminal
   login               Log the client in to Tailscale as orca-pods-$INSTANCE.
+  logout              Log the client out of Tailscale, for example to switch
+                      accounts. Then run login again.
   status              Orca versions of the client and of the paired servers.
 
 While the client is closed
@@ -362,6 +377,7 @@ main() {
     uninstall) uninstall_client ;;
     shell) shift; vault_shell "$@" ;;
     login) tailscale_login ;;
+    logout) tailscale_logout ;;
     orca-update) shift; orca_update "$@" ;;
     status) show_status ;;
     self-update) self_update ;;

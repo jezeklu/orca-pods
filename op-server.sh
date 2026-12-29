@@ -1355,7 +1355,17 @@ restart_server() {
 tailscale_login() {
   require_running
   root_exec tailscale up "--hostname=orca-pods-$INSTANCE" \
-    --advertise-tags=tag:orca-server --accept-dns=false
+    --advertise-tags=tag:orca-server --accept-dns=false && return
+  echo "If Tailscale reports that the device already exists, log out first: $prog logout" >&2
+  exit 1
+}
+
+tailscale_logout() {
+  require_running
+  root_exec tailscale logout || { echo "Tailscale logout failed." >&2; exit 1; }
+  echo "Logged out of Tailscale. Log in again, also with another account: $prog login"
+  echo "The old device may stay listed in the Tailscale admin console, remove it there."
+  echo "Remote clients and phones lose the connection until the next login, a local Orca on 127.0.0.1 keeps working. Projects and pairings stay."
 }
 
 pairing() {
@@ -2096,6 +2106,8 @@ Setup
   uninstall           Stop the server, remove its unit and its image. Projects, Orca,
                       pairings and the Tailscale login stay in the store.
   login               Log the server in to Tailscale as orca-pods-$INSTANCE.
+  logout              Log the server out of Tailscale, for example to switch
+                      accounts. Then run login again.
 
 Running
   start | stop        Start or stop the server. Start loads the firewall first and
@@ -2407,7 +2419,7 @@ main() {
     doctor) doctor_cmd; return ;;
     packages|self-update|version|create|instances|rename-instance|pull-all|units)
       [ -z "$SELECTED" ] || { echo "$1 takes no -i, it is not about one instance." >&2; exit 1; } ;;
-    install|uninstall|start|stop|cleanup|restart|refresh|watch|status|login|shell|put|pair|unpair|rename-device|update|orca-update|test)
+    install|uninstall|start|stop|cleanup|restart|refresh|watch|status|login|logout|shell|put|pair|unpair|rename-device|update|orca-update|test)
       require_default "$1" ;;
   esac
   [ "${1:-}" != packages ] || { packages_cmd "$SERVER_PACKAGES"; return; }
@@ -2429,6 +2441,7 @@ main() {
     watch) watch_network ;;
     status) show_status ;;
     login) tailscale_login ;;
+    logout) tailscale_logout ;;
     shell) shift; server_shell "$@" ;;
     put) shift; put_files "$@" ;;
     pair) shift; pairing "$@" ;;
