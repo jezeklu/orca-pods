@@ -172,8 +172,17 @@ remove_containers() { # seconds names...
   pod rm -f -t 0 "$@" >/dev/null 2>&1
 }
 
+on_terminal() { [ -t 2 ]; }
+
+# Progress only on a terminal, a start under systemd writes to the journal. Progress and error share
+# stderr, so after a failure a quiet pull runs once more for the text of the messages.
+pull_once() { # pull options...
+  if on_terminal && pod pull "$@" "$IMAGE" >/dev/null; then return 0; fi
+  err=$(pod pull -q "$@" "$IMAGE" 2>&1 >/dev/null)
+}
+
 pull_image() {
-  err=$(pod pull -q "$IMAGE" 2>&1 >/dev/null) && return 0
+  pull_once && return 0
   case "$err" in
     *unauthorized*|*"authentication required"*) ;;
     *) return 1 ;;
@@ -181,7 +190,7 @@ pull_image() {
   # A stale saved registry login breaks even a public image, so retry without any login.
   anon=$(mktemp)
   echo '{}' >"$anon"
-  if err=$(pod pull -q --authfile "$anon" "$IMAGE" 2>&1 >/dev/null); then
+  if pull_once --authfile "$anon"; then
     echo "WARNING: the saved login for the registry was rejected, pulled without it. Renew or remove that login." >&2
     rm -f "$anon"
     return 0

@@ -11,8 +11,9 @@ if [ "${1:-}" = --update ]; then update=1; shift; fi
 for tool in "$@"; do
   case "$tool" in
     # Updates itself.
-    agy) command -v agy >/dev/null || curl -fsSL https://antigravity.google/cli/install.sh | bash ;;
+    agy) command -v agy >/dev/null || { echo "Installing agy..."; curl -fsSL https://antigravity.google/cli/install.sh | bash; } ;;
     openspec)
+      command -v openspec >/dev/null || echo "Installing openspec..."
       if [ -n "$update" ] || ! command -v openspec >/dev/null; then
         npm install -g --prefix "$HOME/.local" --no-fund --no-audit --update-notifier=false @fission-ai/openspec@latest >/dev/null
       fi ;;
