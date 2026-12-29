@@ -173,6 +173,7 @@ Audio is off by default, so Orca reports no microphone (`NotFoundError`). To use
 ```bash
 op-client            # pulls a new image, unlocks the vault, starts Orca, restores everything on exit
 op-client login      # from a second terminal, first run only: Tailscale login
+op-client logout     # from a second terminal: Tailscale logout, for example to switch accounts
 op-client status     # Orca versions of the client and of the paired servers
 op-client shell      # a shell in the vault while the client is closed
 op-client cleanup    # only after a crash or kill -9
@@ -231,6 +232,8 @@ The machine id in the vault lets Orca clear its own lock after a crash, also aft
 
 Paste `acl.hujson` into the Tailscale admin console before the first login. It replaces the default allow-all policy, no other rule with `*` may remain. Its tests reject a policy that breaks the isolation.
 
+`login` keeps the account of the first login, the login survives restarts. To switch accounts, run `logout`, then `login` again: `op-client logout` with the client running, `op-server logout` with the server running, `-i NAME` for another instance. A new tailnet needs the policy from `acl.hujson` first. The old device may stay listed in the admin console of the old tailnet, remove it there. While the server is logged out, remote clients and phones cannot reach it, a local Orca on `127.0.0.1` keeps working, projects and pairings stay. When `login` reports that the device already exists, run `logout` first.
+
 ## Server
 
 The host needs rootless Podman, `nft`, `acl`, `pasta`, `iproute2`, `curl`, `ssh-keygen`, `git` and systemd, `op-server packages` prints the command.
@@ -240,6 +243,7 @@ curl -fsSL -o ~/.local/bin/op-server https://github.com/jezeklu/orca-pods/releas
 chmod +x ~/.local/bin/op-server
 op-server install      # image, Orca, start at boot, no root
 op-server login        # Tailscale with tag:orca-server
+op-server logout       # Tailscale logout, for example to switch accounts
 op-server pair         # pairing codes for 127.0.0.1 and for the tailnet
 op-server shell        # a shell as dev in the running server, or: op-server shell -- <command>
 op-server put ~/x      # copy a file or folder of the host into /home/dev/projects

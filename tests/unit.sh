@@ -926,6 +926,38 @@ login_run true left
 ok "client: login while running succeeds" $? 0
 ok "client: login while running brings Tailscale up" "$(grep -c '^exec orca-pods-client tailscale up' "$tmp/login.log")" 1
 
+# logout: the same running check as login, a failure prints no success message.
+ts_run() { # role function container-state exit-of-exec [runroot]
+  rm -rf "$tmp/login-run" "$tmp/login.log"
+  [ -z "${5:-}" ] || mkdir -p "$tmp/login-run"
+  LOGIN_DIR=$tmp LOGIN_STATE=$3 LOGIN_EXIT=$4 PODS_SOURCED=1 sh -c '. ./op-$0.sh; RUNROOT=$LOGIN_DIR/login-run
+    pod() { echo "$*" >>"$LOGIN_DIR/login.log"; [ "$1" != container ] || echo "$LOGIN_STATE"; [ "$1" != exec ] || return "$LOGIN_EXIT"; }
+    "$1"' "$1" "$2" >"$tmp/login.out" 2>"$tmp/login.err"
+}
+for role in client server; do
+  ts_run "$role" tailscale_logout true 0 left
+  ok "$role: logout while running succeeds" $? 0
+  ok "$role: logout runs tailscale logout" "$(grep -c "^exec .*orca-pods-$role tailscale logout" "$tmp/login.log")" 1
+  case "$(cat "$tmp/login.out")" in "Logged out of Tailscale. Log in again, also with another account: "*" login"*) r=ok ;; *) r=bad ;; esac
+  ok "$role: logout points to login" "$r" ok
+  ts_run "$role" tailscale_logout false 0
+  ok "$role: logout while stopped fails" $? 1
+  ok "$role: logout while stopped runs no exec" "$(cat "$tmp/login.log" 2>/dev/null | grep -c '^exec')" 0
+  case "$role:$(cat "$tmp/login.err")" in
+    "client:The client is not running. Start it with "*" logout from a second terminal.") r=ok ;;
+    "server:The server is not running. Run: "*" start") r=ok ;;
+    *) r=bad ;;
+  esac
+  ok "$role: logout while stopped says so" "$r" ok
+  ts_run "$role" tailscale_logout true 1 left
+  ok "$role: failed logout fails" $? 1
+  ok "$role: failed logout prints no success" "$(grep -c 'Logged out' "$tmp/login.out")" 0
+  ts_run "$role" tailscale_login true 1 left
+  ok "$role: failed login fails" $? 1
+  case "$(cat "$tmp/login.err")" in *"log out first: "*" logout") r=ok ;; *) r=bad ;; esac
+  ok "$role: failed login points to logout" "$r" ok
+done
+
 # The git settings are copied into the container home at install, no git config of the host is mounted.
 ok "no git config of the host mounted" "$(grep -n -e '\.gitconfig:' -e 'HOME/\.gitconfig' op-server.sh op-client.sh lib/common.sh dev.sh)" ""
 
