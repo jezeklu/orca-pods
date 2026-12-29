@@ -530,6 +530,8 @@ NESTED_CAPS='/usr/bin/newgidmap cap_setgid=ep
 /usr/bin/newuidmap cap_setuid=ep'
 check_image() { # image ID
   [ "$(cat "$STORE/image-checked" 2>/dev/null)" != "$1" ] || return 0
+  # The scan runs with the map of the server, so Podman copies the layers for it here, see the README.
+  echo "Checking the new image, Podman first copies its layers for the larger map, about a minute..." >&2
   if out=$(pod run --rm --network none --cap-drop=all --cap-add=DAC_READ_SEARCH --security-opt no-new-privileges \
       --security-opt label=disable --read-only --uidmap 0:1:165536 --gidmap 0:1:165536 --user 0:0 \
       --entrypoint find "$1" / -xdev -type f \( -perm /6000 -printf 'setid %p\n' -o -exec getcap {} + \) 2>&1) \
@@ -545,6 +547,7 @@ check_image() { # image ID
 # Container root is ID 1 of the user namespace. Its setuid files in the home, or setgid files of
 # its group, would work for dev without NNP. The container is stopped meanwhile.
 check_home() {
+  echo "Checking the home..." >&2
   if ! out=$(pod unshare find "$HOME_DIR" -xdev -type f \( -uid 1 -perm -4000 -o -gid 1 -perm -2000 \) -print 2>&1) \
     || [ -n "$out" ]; then
     printf '%s\n' "$out" >&2
@@ -918,12 +921,11 @@ start_server() {
   [ "$CONTAINERS" != 1 ] || pod exec -d --user dev orca-pods-server orca-containers >/dev/null
   [ "$CONTAINERS" != 1 ] || pod exec -d --user dev orca-pods-server orca-healthchecks >/dev/null
   # Offline start must not fail on this, runtimes for projects are not needed to reach the server.
-  [ -z "$RUNTIMES" ] || echo "Installing $RUNTIMES if missing..."
+  # The helpers name what they install, so nothing is printed when all is there.
   # shellcheck disable=SC2086 # list of runtimes
   pod exec --user dev orca-pods-server orca-runtimes $RUNTIMES || echo "WARNING: could not install PODS_RUNTIMES ($RUNTIMES)." >&2
   # Also on servers set up before the skills came from the server itself.
   pod exec --user dev orca-pods-server orca-skills || true
-  [ -z "$TOOLS" ] || echo "Installing $TOOLS if missing..."
   # shellcheck disable=SC2086 # list of tools
   [ -z "$TOOLS" ] || pod exec --user dev orca-pods-server orca-tools $TOOLS || echo "WARNING: could not install PODS_TOOLS ($TOOLS)." >&2
   # Images an earlier start or update left behind. The store is private, so no other image is touched.

@@ -51,6 +51,7 @@ for spec in "$@"; do
     fails=1
     continue
   fi
+  [ -n "$old" ] || echo "Installing $tool $new..."
   mise install --quiet "$tool@$new" || { echo "WARNING: cannot install $tool $new." >&2; fails=1; continue; }
   for version in $old; do
     [ "$version" = "$new" ] || mise uninstall --quiet "$tool@$version"

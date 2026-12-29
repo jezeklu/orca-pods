@@ -133,7 +133,20 @@ ok "rejected login retried anonymously" "$(grep -c -- '--authfile' "$pull_log")"
 : >"$pull_log"; PULL_ERROR="connection refused"
 ( PULL=1; update_image ) >/dev/null 2>&1
 ok "network error not retried" "$(grep -c -- '--authfile' "$pull_log")" 0
-unset -f pod
+# On a terminal the pull shows its progress, a failed one runs quietly again for the error text.
+pod() {
+  echo "$*" >>"$pull_log"
+  case "$*" in
+    "pull --authfile "*) ;;
+    "pull -q --authfile "*) ;;
+    "pull "*) echo "Error: $PULL_ERROR" >&2; return 1 ;;
+  esac
+}
+on_terminal() { :; }
+: >"$pull_log"; PULL_ERROR="unauthorized: incorrect username or password"
+( PULL=1; update_image ) >/dev/null 2>&1
+ok "terminal: progress, quiet retry, then anonymous with progress" "$(grep ^pull "$pull_log" | cut -d' ' -f1-2 | tr '\n' ' ')" "pull $IMAGE pull -q pull --authfile "
+unset -f pod on_terminal
 . lib/common.sh
 set +e
 
