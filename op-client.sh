@@ -164,6 +164,13 @@ show_status() {
   done
 }
 
+# In the vault next to Orca's lock, so the id survives uninstall and moves with the vault.
+# Older vaults get it at their next start. Needs the unlocked vault.
+vault_machine_id() {
+  pod unshare test -s "$OPEN/machine-id" && return 0
+  new_machine_id | pod unshare sh -c 'cat >"$1.new" && chmod 644 "$1.new" && mv "$1.new" "$1"' sh "$OPEN/machine-id"
+}
+
 # The password is asked for twice, once to create the vault and once to set it up.
 create_vault() {
   mkdir -p "$VAULT" "$OPEN"
@@ -255,6 +262,7 @@ run_client() {
   pod unshare gocryptfs -q -allow_other "$VAULT" "$OPEN"
   pod unshare test -d "$OPEN/home" || { echo "The vault has no home directory, see README." >&2; exit 1; }
   pod unshare test -d "$OPEN/state" || { echo "The vault has no state directory, see README." >&2; exit 1; }
+  vault_machine_id || { echo "Cannot create the machine id in the vault." >&2; exit 1; }
 
   uid=$(dev_host_uid) || exit 1
   mkdir -p "$RUNROOT"
@@ -267,6 +275,8 @@ run_client() {
   start_client -e XDG_RUNTIME_DIR=/tmp -e WAYLAND_DISPLAY=/wayland/wayland-0 "$@" \
     --mount "type=bind,src=$OPEN/home,dst=/home/dev" \
     --mount "type=bind,src=$OPEN/state,dst=/state" \
+    --mount "type=bind,src=$OPEN/machine-id,dst=/etc/machine-id,readonly" \
+    --mount "type=bind,src=$OPEN/machine-id,dst=/var/lib/dbus/machine-id,readonly" \
     --mount "type=bind,src=$(readlink -f "$ORCA_DIR/current"),dst=/opt/orca,readonly" \
     --mount "type=bind,src=$SOCK,dst=/wayland/wayland-0"
 

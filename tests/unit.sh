@@ -878,6 +878,18 @@ ok "client: no UID, share_audio fails" $? 1
 ok "no ACL set without a UID" "$(cat "$acl_log")" ""
 ok "client: every ACL checks the UID" "$(grep -n 'setfacl.*\$(dev_host_uid)' op-client.sh op-server.sh)" ""
 
+# The vault keeps one random machine id: created once, reused afterwards, never the host's.
+mkdir -p "$tmp/mid-open"
+mid() { MID_OPEN=$tmp/mid-open PODS_SOURCED=1 sh -c '. ./op-client.sh; pod() { [ "$1" = unshare ] && shift; "$@"; }
+  OPEN=$MID_OPEN; vault_machine_id && cat "$OPEN/machine-id"' 2>&1; }
+first=$(mid)
+case "$first" in *[!0-9a-f]*|"") r=bad ;; *) [ "${#first}" = 32 ] && r=ok || r=bad ;; esac
+ok "client: machine id created, 32 hex digits" "$r" ok
+ok "client: machine id reused" "$(mid)" "$first"
+ok "client: machine id readable by the container" "$(stat -c %a "$tmp/mid-open/machine-id")" 644
+ok "client: machine id is not the host's" "$([ "$first" = "$(cat /etc/machine-id 2>/dev/null)" ] && echo host)" ""
+ok "client: no machine id of the host mounted" "$(grep -n 'src=/etc/machine-id\|/etc/machine-id:/' op-client.sh op-server.sh)" ""
+
 # The git settings are copied into the container home at install, no git config of the host is mounted.
 ok "no git config of the host mounted" "$(grep -n -e '\.gitconfig:' -e 'HOME/\.gitconfig' op-server.sh op-client.sh lib/common.sh dev.sh)" ""
 
