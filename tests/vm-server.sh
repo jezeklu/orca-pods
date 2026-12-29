@@ -31,9 +31,17 @@ export PODS_CONFIG="$cfg"
 for kind in github git env ca; do [ -d "$sec/$kind" ]; done
 [ "$(systemctl --user is-active orca-pods-server-test.service)" = active ]
 grep -qx 'KillMode=mixed' "$HOME/.config/systemd/user/orca-pods-server-test.service"
-# The pull service ran before the server, PODS_PULL=0 kept the image.
+# The pull service ran successfully before the server. Not from its journal: journald does not
+# always file the one line of a process that exits right away under the unit.
 [ "$(systemctl --user is-active pull-orca-pods.service)" = active ]
-journalctl --user -u pull-orca-pods.service | grep -q 'PODS_PULL=0, skipped.'
+[ "$(systemctl --user show -p Result --value pull-orca-pods.service)" = success ]
+pulled=$(systemctl --user show -p ActiveEnterTimestampMonotonic --value pull-orca-pods.service)
+started=$(systemctl --user show -p InactiveExitTimestampMonotonic --value orca-pods-server-test.service)
+[ "$pulled" -gt 0 ]
+[ "$pulled" -le "$started" ]
+# PODS_PULL=0 keeps the image, the same run by hand.
+[ "$(./op-server.sh pull-all)" = "=== server-test
+PODS_PULL=0, skipped." ]
 systemctl --user stop orca-pods-server-test.service
 PODS_SOURCED=1 sh -c '. ./op-server.sh; prepare_store; ! running'
 systemctl --user start orca-pods-server-test.service
