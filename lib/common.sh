@@ -71,6 +71,14 @@ dev_host_uid() {
   return 1
 }
 
+# Orca tells its own stale lock from one held by another machine by the machine id. The image brings
+# its own, so after an image change Orca would take its own old lock for a foreign one and not clear it.
+# A random id, never the host's.
+new_machine_id() {
+  od -An -N16 -tx1 /dev/urandom | tr -d ' \n'
+  echo
+}
+
 ns_to_host() { # uid_map lines on stdin
   awk -v id="$DEV_IN_NS" '$1 <= id && id < $1 + $3 { print $2 + id - $1; found = 1; exit } END { exit !found }'
 }

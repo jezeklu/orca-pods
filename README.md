@@ -140,6 +140,7 @@ This is the whole interface between the host and each container. Nothing else fr
 |---|---|---|
 | `/home/dev` | `$PODS_VAULT_BASE/vault-open/home`: the unlocked gocryptfs vault | Read-write |
 | `/state` | `$PODS_VAULT_BASE/vault-open/state`: Tailscale state in the vault | Read-write |
+| `/etc/machine-id`, `/var/lib/dbus/machine-id` | `$PODS_VAULT_BASE/vault-open/machine-id`, a random id the script creates in the vault | Read-only |
 | `/opt/orca` | The current Orca release in `~/.local/share/orca-pods/client/orca`, which only a short update container writes | Read-only |
 | `/wayland/wayland-0` | The Wayland socket of your session, with an ACL for the container user only | Read-write, a deliberate hole: the clipboard is shared |
 | `/pulse/native` | Only with `PODS_AUDIO=1`: the pipewire-pulse socket of your session, with an ACL for the container user only | Read-write, a deliberate hole: microphone and speakers |
@@ -223,6 +224,8 @@ Not protected:
 - Own addresses of the host, a public one included, are blocked as they were at start. An address the host gets later, for example a new one from DHCP, is reachable on 443 and UDP until the next start.
 
 After `kill -9` of the script the client keeps running and the vault stays unlocked, run `op-client cleanup`.
+
+The machine id in the vault lets Orca clear its own lock after a crash, also after an image change. A lock left by an older version of `op-client` makes Orca report that it holds the data root from another machine. Remove it once, with the client closed: `op-client shell -- rm /home/dev/.config/orca/orcad.lock`
 
 ## Tailscale policy
 

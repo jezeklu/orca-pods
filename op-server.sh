@@ -897,9 +897,7 @@ start_server() {
     teardown
     exit 1
   fi
-  # Orca tells a stale lock from one held by another machine by the machine id. The image brings its own,
-  # so without a fixed one the first start of a new image finds a lock it does not dare to clear.
-  [ -s "$STORE/machine-id" ] || { od -An -N16 -tx1 /dev/urandom | tr -d ' \n'; echo; } >"$STORE/machine-id"
+  [ -s "$STORE/machine-id" ] || new_machine_id >"$STORE/machine-id"
   # shellcheck disable=SC2046 # one word per option, names and addresses hold no space
   run_container $(allowed_hosts "$allowed") --mount "type=bind,src=$HOME_DIR,dst=/home/dev" \
     --mount "type=bind,src=$STATE_DIR,dst=/state$state_opts" \
