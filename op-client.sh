@@ -25,6 +25,11 @@ require_free() {
   [ ! -e "$RUNROOT" ] || { echo "The client is running or left state behind. Check, then run: $0 cleanup" >&2; exit 1; }
 }
 
+# Checks the runroot first, Podman would create it and block the next start.
+client_running() {
+  [ -e "$RUNROOT" ] && [ "$(pod container inspect --format '{{.State.Running}}' orca-pods-client 2>/dev/null)" = true ]
+}
+
 # Idempotent and never stops at the first failure: everything that can be undone must be.
 teardown() {
   # Closing a terminal delivers more than one signal, none of them may cut the cleanup short.
@@ -148,7 +153,7 @@ show_status() {
     echo "Servers: their pairings are in the vault, start the client or run op-server status on the server."
     return 0
   fi
-  [ "$(pod container inspect --format '{{.State.Running}}' orca-pods-client 2>/dev/null)" = true ] || require_free
+  client_running || require_free
   echo "The client is running."
   echo "Tailscale: $(tailscale_state || true)"
   orca_line "$installed" "$(pod exec orca-pods-client orca-release version 2>/dev/null || true)"
@@ -293,6 +298,8 @@ run_client() {
 }
 
 tailscale_login() {
+  [ -e "$RUNROOT" ] || { echo "The client is not running. Start it with $prog, then run $prog login from a second terminal." >&2; exit 1; }
+  client_running || require_free
   pod exec orca-pods-client tailscale up --hostname=orca-pods-client \
     --advertise-tags=tag:orca-client --accept-dns=false --shields-up
 }
