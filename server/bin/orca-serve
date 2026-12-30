@@ -44,6 +44,7 @@ edit_devices() {
   rm -f "$RUN/devices"
 }
 
+orca-stale-lock
 while :; do
   clear_previous
   edit_devices
