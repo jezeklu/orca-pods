@@ -50,12 +50,30 @@ st=$(./op-server.sh status 2>&1)
 printf '%s\n' "$st"
 # A warning of the start under systemd must show in status.
 [ ! -s .local/proc-warning ] || printf '%s\n' "$st" | grep -q '^WARNING: this kernel'
+# What a CI log needs to tell why Orca does not answer. Pairing codes and tokens stay out.
+server_diag() {
+  set +e
+  systemctl --user status --no-pager -n 0 orca-pods-server-test.service
+  journalctl --user -u orca-pods-server-test.service --no-pager | tail -n 60
+  PODS_SOURCED=1 sh -c '. ./op-server.sh; prepare_store; pod logs --tail 60 orca-pods-server' 2>&1
+  ./op-server.sh shell -- sh -c 'ss -ltnp
+    curl -sS -m 5 -o /dev/null -w "port in the container: %{http_code}\n" http://127.0.0.1:6768/
+    ps -eo pid,ppid,stat,etime,args
+    ls -la ~/.config/orca
+    cat ~/.config/orca/orcad.lock
+    tail -n 80 /tmp/orca-serve/serve.log' </dev/null 2>&1 | grep -v -i -e 'orca://' -e pairing -e token
+  set -e
+}
 # Orca takes a moment after the unit reports active.
 for _ in $(seq 60); do
   curl -sS -m 3 -o /dev/null http://127.0.0.1:16769/ 2>/dev/null && break
   sleep 2
 done
-curl -sS -m 10 -o /dev/null -w 'port from the host: %{http_code}\n' http://127.0.0.1:16769/
+if ! curl -sS -m 10 -o /dev/null -w 'port from the host: %{http_code}\n' http://127.0.0.1:16769/; then
+  server_diag
+  echo "FAIL  Orca does not answer on the port after a restart through the unit"
+  exit 1
+fi
 printf '%s\n' "$st" | grep -qx '  Allowed   allowed.internal.example:20280 at 10.0.2.2'
 ./op-server.sh shell -- curl -sS -m 6 -o /dev/null http://allowed.internal.example:20280/ </dev/null
 echo "OK    the allowed target by name"
