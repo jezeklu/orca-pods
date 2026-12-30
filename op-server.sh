@@ -1335,7 +1335,7 @@ orca_install() { # version or "", more orca-update options
   shift
   # DEPRECATED(orca-stdin): an image before v0.5.0 cannot take the file, see DEPRECATED.md.
   if [ "$(pod exec --user dev orca-pods-server orca-update --features 2>/dev/null)" != stdin ]; then
-    echo "WARNING: the image is older than this script, the server downloads Orca itself. Update the image: $prog update" >&2
+    echo "WARNING: the server runs an image older than this script and downloads Orca itself. Update the image and restart: $prog update, then $prog restart" >&2
     pod exec --user dev orca-pods-server orca-update "$@" ${orca_want:+"$orca_want"}
     return
   fi
