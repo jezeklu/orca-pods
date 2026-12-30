@@ -133,6 +133,37 @@ ok "rejected login retried anonymously" "$(grep -c -- '--authfile' "$pull_log")"
 : >"$pull_log"; PULL_ERROR="connection refused"
 ( PULL=1; update_image ) >/dev/null 2>&1
 ok "network error not retried" "$(grep -c -- '--authfile' "$pull_log")" 0
+# The state of the image names the reason when it is unknown, a rejected login is retried without one.
+state_of() { # exit code, stderr, exit code without a login
+  : >"$tmp/state.log"
+  ( pod() { echo sha256:new; }
+    timeout() { shift; "$@"; }
+    podman() {
+      echo "$*" >>"$tmp/state.log"
+      case "$*" in *--authfile*) rc=${STATE_ANON:-0} ;; *) rc=$STATE_RC ;; esac
+      [ "$rc" = 0 ] || { printf '%s\n' "$STATE_ERR" >&2; return "$rc"; }
+      echo '{"manifests":[{"digest":"sha256:new"}]}'
+    }
+    STATE_RC=$1 STATE_ERR=$2 STATE_ANON=${3:-0}
+    TMPDIR=$tmp/state-tmp; export TMPDIR; mkdir -p "$TMPDIR"
+    image_state )
+}
+denied='Error: reading image "docker://x/y:z": reading manifest z in x/y: unauthorized'
+ok "image state: current" "$(state_of 0 '')" current
+ok "image state: rejected login, read without it" "$(state_of 125 "$denied") $(grep -c -- '--authfile' "$tmp/state.log")" "current 1"
+ok "image state: refused also without a login" "$(state_of 125 "$denied" 125)" "unknown the registry refused access"
+ok "image state: rate limit behind a timeout" \
+  "$(state_of 124 'time="x" level=debug msg="Too many requests to https://x/v2/: sleeping for 2.000000 seconds before next attempt"')" \
+  "unknown the rate limit of the registry is reached, try again later"
+ok "image state: rate limit as an error" "$(state_of 125 'Error: reading image "docker://x/y:z": toomanyrequests: limit')" \
+  "unknown the rate limit of the registry is reached, try again later"
+ok "image state: timeout, no second try" "$(state_of 124 'time="x" level=debug msg="GET https://x/v2/"') $(grep -c . "$tmp/state.log")" \
+  "unknown the registry did not answer in 10 seconds 1"
+ok "image state: another error in its own words, no control characters" \
+  "$(state_of 125 "$(printf 'Error: reading image "docker://x/y:z": no such\033[31m host')")" "unknown no such[31m host"
+ok "image state: no temporary files left" "$(ls -A "$tmp/state-tmp")" ""
+ok "image state: no local image" "$(pod() { return 125; }; image_state)" "unknown there is no local image to compare"
+
 # On a terminal the pull shows its progress, a failed one runs quietly again for the error text.
 pod() {
   echo "$*" >>"$pull_log"
@@ -1520,7 +1551,9 @@ ok "status: newer versions named in the heading" "$(run_status 1.4.241 1.4.285 n
   Orca      1.4.241, 1.4.285 available: op-server orca-update
   Image     a newer one is available, it may carry security updates: op-server update
   Script    v0.4.0, v0.5.0 available: op-server self-update"
-ok "status: offline, nothing claimed" "$(run_status 1.4.241 '' unknown '' | sed -n 3p)" "Updates: none found, could not check: Orca, image, script"
+ok "status: says why the image is unknown" "$(run_status 1.4.285 1.4.285 'unknown no such host' v0.4.0 | grep Image)" \
+  "  Image     unknown, no such host"
+ok "status: offline, nothing claimed" "$(run_status 1.4.241 '' 'unknown no such host' '' | sed -n 3p)" "Updates: none found, could not check: Orca, image, script"
 
 # rename still names a device, with a warning.
 out=$(PODS_SOURCED=1 sh -c '. ./op-server.sh; set +e

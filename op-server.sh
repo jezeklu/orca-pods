@@ -1124,10 +1124,11 @@ show_status() {
     orca_line="$now, $latest available: $prog orca-update"; newer="$newer, Orca"
   fi
 
-  case "$(image_state)" in
+  image=$(image_state)
+  case "$image" in
     current) image_line="up to date" ;;
     newer) image_line="a newer one is available, it may carry security updates: $prog update"; newer="$newer, image" ;;
-    *) image_line="unknown, the registry did not answer"; unknown="$unknown, image" ;;
+    *) image_line="unknown, ${image#unknown }"; unknown="$unknown, image" ;;
   esac
 
   release=$(latest_release || true)
