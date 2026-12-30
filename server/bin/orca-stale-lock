@@ -1,0 +1,17 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lukáš Ježek <https://github.com/jezeklu>
+# Run once when the container starts, before Orca. A stop kills orcad without a clean exit, so its lock
+# stays. The new container has a new PID namespace on the same boot, and Orca cannot tell whether the
+# orcad of that lock still runs, so it refuses the data root for good. The home belongs to this container
+# alone, and nothing starts a nested container before Orca runs: a lock from another PID namespace with
+# no orcad in this one is stale.
+set -u
+lock=${1:-$HOME/.config/orca}/orcad.lock
+[ -f "$lock" ] || exit 0
+own=$(readlink /proc/self/ns/pid) || exit 0
+held=$(sed -n 's/.*"linuxPidNs": *"\([^"]*\)".*/\1/p' "$lock")
+# The same namespace, Orca checks the PID itself.
+[ "pid:$held" != "$own" ] || exit 0
+! pgrep --ns $$ --nslist pid -f 'orcad(-server)?\.js' >/dev/null || exit 0
+rm -f "$lock" && echo "Removed the lock orcad left in the previous container."

@@ -332,6 +332,23 @@ ok "orca cache: the two versions installed last stay" "$(ls "$cached" | tr '\n' 
 
 # The container side checks its arguments before it touches the network.
 ok "orca-update: features" "$(bash server/bin/orca-update --features)" stdin
+
+# A lock orcad left in the previous container goes, a lock Orca can check itself or one with orcad running stays.
+mkdir -p "$tmp/sl/bin" "$tmp/sl/root"
+stale() { # PID namespace in the lock, exit code of pgrep
+  printf '#!/bin/sh\nexit %s\n' "$2" >"$tmp/sl/bin/pgrep"; chmod +x "$tmp/sl/bin/pgrep"
+  printf '{"pid":7,"linuxPidNs":"%s","role":"orcad"}' "$1" >"$tmp/sl/root/orcad.lock"
+  PATH="$tmp/sl/bin:$PATH" sh server/bin/orca-stale-lock "$tmp/sl/root" >/dev/null
+  [ -e "$tmp/sl/root/orcad.lock" ] && echo kept || echo removed
+}
+own_ns=$(readlink /proc/self/ns/pid | sed 's/^pid://')
+ok "orca-stale-lock: lock of another PID namespace removed" "$(stale '[1]' 1)" removed
+ok "orca-stale-lock: lock of the own PID namespace kept" "$(stale "$own_ns" 1)" kept
+ok "orca-stale-lock: kept while an orcad runs" "$(stale '[1]' 0)" kept
+rm -f "$tmp/sl/root/orcad.lock"
+ok "orca-stale-lock: no lock, nothing to do" "$(sh server/bin/orca-stale-lock "$tmp/sl/root"; echo $?)" 0
+ok "orca-serve clears a stale lock before the first serve" \
+  "$(awk '/^orca-stale-lock$/ { l = NR } /^while :; do$/ { w = NR } END { print (l && l < w) ? "ok" : "bad" }' server/bin/orca-serve)" ok
 bash server/bin/orca-update --stdin 2>/dev/null; ok "orca-update: --stdin needs a version" $? 1
 bash server/bin/orca-update --check --stdin 1.4.300 2>/dev/null; ok "orca-update: --stdin with --check refused" $? 1
 bash image/bin/orca-release install "$tmp/none" "" --stdin 2>/dev/null; ok "orca-release: --stdin needs a version" $? 1

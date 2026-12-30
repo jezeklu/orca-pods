@@ -321,6 +321,21 @@ echo "OK    the same container kept running"
 pod rm -f -t 0 orca-pods-target >/dev/null
 ./op-server.sh refresh >/dev/null
 ./op-server.sh restart >/dev/null
+# A stop can kill orcad before it releases its lock. Orca has to serve again in the new container, also
+# with the lock a killed orcad leaves: from the previous PID namespace on the same boot.
+serving() { pod exec --user dev orca-pods-server curl -sS -m 3 -o /dev/null http://127.0.0.1:6768/ 2>/dev/null; }
+wait_serving() { # what was done before
+  for _ in $(seq 30); do serving && return 0; sleep 2; done
+  echo "FAIL  Orca does not serve after $1: $(pod exec --user dev orca-pods-server sh -c 'grep -o "OrcadInstanceLockError[^.]*" /tmp/orca-serve/serve.log | tail -n 1')"
+  exit 1
+}
+wait_serving "a restart"
+lock=$(pod exec --user dev orca-pods-server cat /home/dev/.config/orca/orcad.lock) || { echo "FAIL  no lock of orcad"; exit 1; }
+./op-server.sh stop >/dev/null
+pod unshare sh -c 'printf %s "$1" >"$2" && chown 30101:30101 "$2" && chmod 600 "$2"' sh "$lock" "$STORE/home/.config/orca/orcad.lock"
+./op-server.sh start >/dev/null
+wait_serving "a restart with the lock of a killed orcad"
+echo "OK    Orca serves again after a restart, also with the lock of a killed orcad"
 [ "$(./op-server.sh shell -- sh -c 'id -u; pwd' </dev/null | tr '\n' ' ')" = "30100 /home/dev " ] || { echo "FAIL  shell"; exit 1; }
 echo "OK    shell as dev in the server"
 put_src=$(mktemp -d)
