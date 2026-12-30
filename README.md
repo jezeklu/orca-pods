@@ -554,7 +554,7 @@ At boot the instances would start together and each pull a new image. So the uni
 | Internal targets | After a network change, by itself | `op-server refresh` after a change of `PODS_ALLOW`, see [Internal services](#internal-services) |
 | Host script | When a release is published | `op-server self-update`, changes nothing without a valid signature |
 
-`op-server status` starts with whether the server runs, then a heading that says in one line whether anything is newer: Orca, the image, such as the weekly rebuild with security updates, or the script. Below it one line each with the command that updates it, then the paired devices and where the instance keeps its settings, data and secrets. The checks only read from GitHub and the registry. Offline, the heading names what it could not check instead of claiming everything is up to date.
+`op-server status` starts with whether the server runs, then a heading that says in one line whether anything is newer: Orca, the image, such as the weekly rebuild with security updates, or the script. Below it one line each with the command that updates it, then the paired devices and where the instance keeps its settings, data and secrets. The checks only read from GitHub and the registry. Offline, the heading names what it could not check instead of claiming everything is up to date. When the image could not be checked, its line says why, for example that the rate limit of the registry is reached. Docker Hub counts anonymous requests per public IP address, so other machines and pulls behind the same address use up the same limit.
 
 **From a script before v0.5.0.** The old script runs the first `self-update`, so it does not write the new units. Run `op-server units` once afterwards.
 

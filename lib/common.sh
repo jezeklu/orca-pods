@@ -293,15 +293,53 @@ release_line() { # latest
   fi
 }
 
+# Podman waits out a rate limit without a word until the timeout ends it, only the debug log names it.
+# The log holds no credentials, image_reason reads it and it is deleted right away.
+read_manifest() { # log, options...
+  manifest_log=$1; shift
+  timeout 10 podman --log-level debug manifest inspect "$@" "$IMAGE" 2>"$manifest_log"
+}
+
+# Why read_manifest failed, in a few words. The text of a registry is cut and loses control characters.
+image_reason() { # exit code, log
+  reason=$(grep '^Error: ' "$2" | tail -n 1 | tr -cd '[:print:]')
+  if grep -qiE 'level=debug msg="Too many requests to |^Error: .*(toomanyrequests|too many requests)' "$2"; then
+    echo "the rate limit of the registry is reached, try again later"
+  elif [ "$1" = 124 ]; then
+    echo "the registry did not answer in 10 seconds"
+  else
+    case "$reason" in
+      *unauthorized*|*"authentication required"*) echo "the registry refused access" ;;
+      "") echo "podman failed with exit code $1" ;;
+      *) reason=${reason#Error: }; printf '%s\n' "${reason#reading image \"*\": }" | cut -c1-200 ;;
+    esac
+  fi
+}
+
 # newer when the registry holds another image than the local one, such as the weekly rebuild with
-# security updates, current when it holds this one, unknown when the registry cannot tell.
+# security updates, current when it holds this one, unknown and the reason when it cannot tell.
 # Reads only the manifest list, which names the digest a pull would store.
 image_state() {
-  digest=$(pod image inspect -f '{{.Digest}}' orca-pods 2>/dev/null) || { echo unknown; return 0; }
-  list=$(timeout 10 podman manifest inspect "$IMAGE" 2>/dev/null) || { echo unknown; return 0; }
+  digest=$(pod image inspect -f '{{.Digest}}' orca-pods 2>/dev/null) || digest=""
+  [ -n "$digest" ] || { echo "unknown there is no local image to compare"; return 0; }
+  log=$(mktemp) rc=0
+  list=$(read_manifest "$log") || rc=$?
+  # The same as in pull_image: a stale saved login breaks even a public image.
+  if [ "$rc" != 0 ] && grep -qE '^Error: .*(unauthorized|authentication required)' "$log"; then
+    anon=$(mktemp) rc=0
+    echo '{}' >"$anon"
+    list=$(read_manifest "$log" --authfile "$anon") || rc=$?
+    rm -f "$anon"
+  fi
+  if [ "$rc" != 0 ]; then
+    echo "unknown $(image_reason "$rc" "$log")"
+    rm -f "$log"
+    return 0
+  fi
+  rm -f "$log"
   case "$list" in
     *'"manifests"'*) ;;
-    *) echo unknown; return 0 ;;
+    *) echo "unknown the registry sent no manifest list"; return 0 ;;
   esac
   case "$list" in
     *"\"$digest\""*) echo current ;;
