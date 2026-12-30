@@ -150,6 +150,45 @@ unset -f pod on_terminal
 . lib/common.sh
 set +e
 
+# The old image is removed with a message only when the pull moved the tag.
+pod() {
+  case "$*" in
+    "image inspect "*) cat "$tmp/image-id" 2>/dev/null || return 1 ;;
+    "tag "*) echo "$NEW_ID" >"$tmp/image-id" ;;
+  esac
+}
+prune_images() { echo prune >>"$tmp/prune.log"; }
+upd() { # old ID, new ID
+  rm -f "$tmp/image-id" "$tmp/prune.log"; [ -z "$1" ] || echo "$1" >"$tmp/image-id"
+  NEW_ID=$2; ( PULL=1; update_image ) 2>&1 | grep -v '^Pulling '; echo "$(cat "$tmp/prune.log")"
+}
+ok "image: same image, pruned quietly" "$(upd id-a id-a)" prune
+ok "image: new image, old one removed with a message" "$(upd id-a id-b)" "Removing the old image...
+prune"
+ok "image: first image, pruned quietly" "$(upd "" id-b)" prune
+STORE=$tmp/started; mkdir -p "$STORE"; echo id-a >"$tmp/image-id"
+new_image; ok "image: never started is new" $? 0
+image_started; new_image; ok "image: started is not new" $? 1
+echo id-b >"$tmp/image-id"; new_image; ok "image: another one is new" $? 0
+unset -f pod prune_images
+STORE=$PODS_STORE
+. lib/common.sh
+set +e
+
+# A step keeps its output after the line, its exit code and its variables.
+quiet_fail() { STEP_VAR=kept; echo "out"; echo "err" >&2; return 3; }
+out=$(step "Working" quiet_fail 2>&1); ok "step: output after the line" "$out" "Working...
+out
+err"
+step "Working" quiet_fail 2>/dev/null; ok "step: exit code kept" "$?:$STEP_VAR" "3:kept"
+if command -v script >/dev/null; then
+  # The second sleep would show a tick of a counter that kept running.
+  out=$(script -qec 'sh -c "ROLE=client; . lib/common.sh; step Waiting sleep 1.5; sleep 1.5; echo done"' /dev/null | tr -d '\n' | tr '\r' '|')
+  ok "step: terminal counts the seconds, then stops" "$out" "Waiting...|Waiting... 1 s|done|"
+else
+  echo "SKIP  step on a terminal, script is missing"
+fi
+
 rules=$(firewall_rules)
 for want in 'iifname "br-orca-pods" drop' 'tcp dport 443 accept' '192.168.0.0/16' 'meta nfproto ipv6 drop'; do
   case "$rules" in *"$want"*) r=ok ;; *) r=bad ;; esac; ok "firewall: $want" "$r" ok

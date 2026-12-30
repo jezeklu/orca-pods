@@ -199,13 +199,71 @@ pull_image() {
   return 1
 }
 
+# A long step that reports no progress of its own, such as Podman copying layers. On a terminal the
+# seconds count up after the message, so a wait does not look like a hang. The output of the step
+# waits in a file until the line ends, it would land in the counter. Not for steps that ask or whose
+# stdout the caller reads.
+STEP_TICK="" STEP_OPEN=0
+step() { # message command...
+  step_msg=$1; shift
+  step_log=$(mktemp) || return 1
+  printf '%s...' "$step_msg" >&2
+  STEP_OPEN=1
+  if [ -t 2 ]; then
+    step_parent=$$
+    (
+      s=0
+      while sleep 1 && kill -0 "$step_parent" 2>/dev/null; do
+        s=$((s + 1))
+        printf '\r%s... %s s' "$step_msg" "$s" >&2
+      done
+    ) &
+    STEP_TICK=$!
+  fi
+  if "$@" >"$step_log" 2>&1; then step_rc=0; else step_rc=$?; fi
+  step_stop
+  cat "$step_log" >&2
+  rm -f "$step_log"
+  return "$step_rc"
+}
+
+# Also from teardown: a background job ignores Ctrl-C, the counter would write over the cleanup.
+step_stop() {
+  if [ -n "$STEP_TICK" ]; then
+    kill "$STEP_TICK" 2>/dev/null || true
+    wait "$STEP_TICK" 2>/dev/null || true
+    STEP_TICK=""
+  fi
+  [ "$STEP_OPEN" = 0 ] || echo >&2
+  STEP_OPEN=0
+}
+
+prune_images() { pod image prune -f >/dev/null; }
+
+# Rootless Podman cannot shift IDs on mounts, so the first container of an image with the map of
+# the role copies all layers, the later ones reuse the copy. The file names the image started last.
+new_image() {
+  [ "$(cat "$STORE/image-started" 2>/dev/null)" != "$(pod image inspect -f '{{.Id}}' orca-pods 2>/dev/null)" ]
+}
+image_started() {
+  pod image inspect -f '{{.Id}}' orca-pods >"$STORE/image-started" 2>/dev/null || rm -f "$STORE/image-started"
+}
+
 # Offline start keeps working with the last image. The store is private, so pruning cannot touch other images.
 update_image() {
   [ "$PULL" = 1 ] || return 0
   echo "Pulling $IMAGE, a new image takes a few minutes..." >&2
+  update_old=$(pod image inspect -f '{{.Id}}' orca-pods 2>/dev/null || true)
   if pull_image; then
     pod tag "$IMAGE" orca-pods
-    pod image prune -f >/dev/null
+    if [ "$update_old" = "$(pod image inspect -f '{{.Id}}' orca-pods)" ]; then
+      prune_images
+    elif [ -n "$update_old" ]; then
+      # The old image may hold a few GB, with its copy for the map of the container.
+      step "Removing the old image" prune_images
+    else
+      prune_images
+    fi
   elif pod image exists orca-pods; then
     echo "WARNING: could not pull a new image, using the last one: ${err##*Error: }" >&2
   else

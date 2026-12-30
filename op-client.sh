@@ -35,6 +35,7 @@ teardown() {
   # Closing a terminal delivers more than one signal, none of them may cut the cleanup short.
   trap '' INT TERM HUP PIPE
   set +e
+  step_stop
   bad=0
   remove_containers 0 orca-pods-client orca-pods-update orca-pods-shell orca-pods-fw || { echo "WARNING: could not remove the containers" >&2; bad=1; }
   if pod network exists orca-pods-net 2>/dev/null; then
@@ -90,7 +91,8 @@ release() { # orca-release arguments
   pod run --rm --name orca-pods-update --network orca-pods-net --dns 1.1.1.1 --dns 9.9.9.9 \
     --uidmap 0:1:65536 --gidmap 0:1:65536 --user dev --cap-drop=all \
     --security-opt no-new-privileges --security-opt label=disable --read-only --tmpfs /tmp \
-    --mount "type=bind,src=$ORCA_DIR,dst=/orca" orca-pods orca-release "$@"
+    --mount "type=bind,src=$ORCA_DIR,dst=/orca" orca-pods orca-release "$@" || return 1
+  image_started
 }
 
 fetch_orca() { # [version]
@@ -277,13 +279,16 @@ run_client() {
   set --
   [ "$AUDIO" = 0 ] || set -- -e PULSE_SERVER=unix:/pulse/native --mount "type=bind,src=$PULSE_SOCK,dst=/pulse/native"
 
-  start_client -e XDG_RUNTIME_DIR=/tmp -e WAYLAND_DISPLAY=/wayland/wayland-0 "$@" \
+  start_msg="Starting the client"
+  ! new_image || start_msg="Starting the client, Podman first copies the layers of the new image, about a minute"
+  step "$start_msg" start_client -e XDG_RUNTIME_DIR=/tmp -e WAYLAND_DISPLAY=/wayland/wayland-0 "$@" \
     --mount "type=bind,src=$OPEN/home,dst=/home/dev" \
     --mount "type=bind,src=$OPEN/state,dst=/state" \
     --mount "type=bind,src=$OPEN/machine-id,dst=/etc/machine-id,readonly" \
     --mount "type=bind,src=$OPEN/machine-id,dst=/var/lib/dbus/machine-id,readonly" \
     --mount "type=bind,src=$(readlink -f "$ORCA_DIR/current"),dst=/opt/orca,readonly" \
     --mount "type=bind,src=$SOCK,dst=/wayland/wayland-0"
+  image_started
 
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     state=$(tailscale_state || true)
