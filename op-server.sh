@@ -602,6 +602,7 @@ locked() { # function args...
 teardown() {
   trap '' INT TERM HUP PIPE
   set +e
+  step_stop
   bad=0
   remove_containers 5 orca-pods-server || { echo "WARNING: could not remove the server" >&2; bad=1; }
   remove_containers 0 orca-pods-fw || { echo "WARNING: could not remove the firewall" >&2; bad=1; }
@@ -828,6 +829,12 @@ nested_image() {
   seccomp_profile >"$STORE/seccomp-nested.json"
 }
 
+# Saved by ID, so the copy carries no name and the pull after it names it.
+copy_image() { # store runroot ID file
+  podman --root "$1/podman" --runroot "$2" save -o "$4" "$3" >/dev/null 2>&1 \
+    && pod load -q -i "$4" >/dev/null 2>&1
+}
+
 # Another instance may already hold the image a pull would bring, for example after the weekly
 # rebuild. Its layers are copied first, so the pull that follows finds them and downloads only the
 # manifest and the configuration: Podman keeps one blob info cache for the user, not one per store.
@@ -861,10 +868,8 @@ image_from_instance() {
       *) continue ;;
     esac
     copy_id=$(podman --root "$copy_store/podman" --runroot "$copy_run" image inspect -f '{{.Id}}' orca-pods 2>/dev/null) || continue
-    echo "Copying the image from instance $copy_name, the pull then downloads only the manifest..." >&2
-    # Saved by ID, so the copy carries no name and the pull below names it.
-    if podman --root "$copy_store/podman" --runroot "$copy_run" save -o "$copy_file" "$copy_id" >/dev/null 2>&1 \
-      && pod load -q -i "$copy_file" >/dev/null 2>&1; then
+    if step "Copying the image from instance $copy_name, the pull then downloads only the manifest" \
+      copy_image "$copy_store" "$copy_run" "$copy_id" "$copy_file"; then
       rm -f "$copy_file"
       break
     fi
@@ -901,11 +906,16 @@ start_server() {
     exit 1
   fi
   [ -s "$STORE/machine-id" ] || new_machine_id >"$STORE/machine-id"
+  # Nested mode made the copy in check_image already, with the same map.
+  start_msg="Starting the server"
+  [ "$CONTAINERS" = 1 ] || ! new_image \
+    || start_msg="Starting the server, Podman first copies the layers of the new image, about a minute"
   # shellcheck disable=SC2046 # one word per option, names and addresses hold no space
-  run_container $(allowed_hosts "$allowed") --mount "type=bind,src=$HOME_DIR,dst=/home/dev" \
+  step "$start_msg" run_container $(allowed_hosts "$allowed") --mount "type=bind,src=$HOME_DIR,dst=/home/dev" \
     --mount "type=bind,src=$STATE_DIR,dst=/state$state_opts" \
     -v "$STORE/machine-id:/etc/machine-id:ro" -v "$STORE/machine-id:/var/lib/dbus/machine-id:ro" \
     -v "$SECRETS:/secrets:ro,noexec,nosuid,nodev"
+  image_started
   trap - HUP INT TERM
   [ "$CONTAINERS" != 1 ] || check_proc "$STORE/proc-warning" || { teardown; exit 1; }
   # Before Orca, whose processes take the bundle from the environment. orca-ca names the bad file.

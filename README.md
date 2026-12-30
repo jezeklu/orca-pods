@@ -535,6 +535,8 @@ op-server update --yes      # every instance, for example from a timer
 op-server -i work restart   # one instance
 ```
 
+The first start of a new image takes about a minute longer, on the client too. Rootless Podman cannot shift user IDs on a mount, so it copies the layers of the image once for the ID map of the container, and the image takes about its size on disk again. On a terminal, this and other long steps count their seconds, so a wait does not look like a hang.
+
 Each instance keeps its own copy of the image. A start removes the images it no longer uses, `uninstall` removes its image. When another installed instance already holds the image the registry names, for example after the weekly rebuild, `start` and `update` first copy it from that instance on the host, so the pull that follows downloads only the manifest and still checks the image against the registry. With several instances only the first one downloads a new image. Instances with `PODS_PULL=0` or another `PODS_IMAGE` copy nothing they would not pull.
 
 At boot the instances would start together and each pull a new image. So the units of the instances wait for the user service `pull-orca-pods.service`, which runs `op-server pull-all` once per boot: it pulls the images of the instances that start at boot one after the other, so the first one downloads and the others copy. A failed pull, for example offline, does not keep the servers from starting, they start with the last image. See what it did with `journalctl --user -u pull-orca-pods`. `self-update` writes the units of all instances again, running servers keep running and use the new unit from their next start.
