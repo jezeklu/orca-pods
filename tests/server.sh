@@ -203,6 +203,8 @@ latest=$(pod exec --user dev orca-pods-server orca-update --check)
 ./op-server.sh status | grep -qx "  Orca      1.4.241, $latest available: op-server.sh orca-update" \
   || { echo "FAIL  status after a rollback"; exit 1; }
 echo "OK    status shows the running and the available Orca"
+./op-server.sh status | grep -q "^  Image     built 20[0-9-]*, " || { echo "FAIL  status without the build date of the image"; exit 1; }
+echo "OK    status shows the build date of the image"
 ./op-server.sh orca-update >/dev/null
 ./op-server.sh status | grep -qx "  Orca      $latest, up to date" || { echo "FAIL  status after orca-update"; exit 1; }
 echo "OK    orca-update switches to the latest Orca"

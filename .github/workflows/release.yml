@@ -120,6 +120,8 @@ jobs:
           platforms: linux/amd64
           target: client
           push: true
+          # status shows it, the weekly rebuild differs only in the build date.
+          labels: org.opencontainers.image.version=${{ steps.release.outputs.version }}
           tags: |
             ${{ env.IMAGE }}:client-latest
             ${{ env.IMAGE }}:client-${{ steps.release.outputs.version }}
@@ -133,6 +135,8 @@ jobs:
           platforms: linux/amd64
           target: server
           push: true
+          # status shows it, the weekly rebuild differs only in the build date.
+          labels: org.opencontainers.image.version=${{ steps.release.outputs.version }}
           tags: |
             ${{ env.IMAGE }}:server-latest
             ${{ env.IMAGE }}:server-${{ steps.release.outputs.version }}

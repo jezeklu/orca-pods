@@ -347,6 +347,14 @@ image_state() {
   esac
 }
 
+# Which image it is, such as "0.5.0, built 2026-12-30". The weekly rebuild keeps the version of the
+# release, only the date tells the builds apart. It is in UTC like the date tags in the registry.
+# Local builds and images from before the label have only the date.
+image_version() { # image, default orca-pods
+  pod image inspect -f '{{with index .Labels "org.opencontainers.image.version"}}{{.}}, {{end}}built {{.Created.UTC.Format "2006-01-02"}}' \
+    "${1:-orca-pods}" 2>/dev/null | tr -cd '[:print:]'
+}
+
 # Signature first, the new file is never run before it. The trusted key stays on the host,
 # the container cannot reach it, so code from the container does not get here unsigned.
 self_update() {

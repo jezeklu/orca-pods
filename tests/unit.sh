@@ -1529,17 +1529,18 @@ ok "status: what the secrets folder holds, by kind" "$(stat_of "$tmp/st" "$tmp/s
   "  Secrets   $tmp/sec2 (github 2, git 1, env 1, ca 2)"
 rm -rf "$tmp/sec2"
 # Running: state first, a heading that says whether anything is newer, devices, files last.
-run_status() { # running Orca, latest Orca, image state, latest release
-  O=$1 L=$2 I=$3 R=$4 PODS_SOURCED=1 PODS_SECRETS_DIR=/x sh -c '. ./op-server.sh; set +e; prog=op-server; VERSION=v0.4.0
+run_status() { # running Orca, latest Orca, image state, latest release, pulled image
+  O=$1 L=$2 I=$3 R=$4 P=${5:-old} PODS_SOURCED=1 PODS_SECRETS_DIR=/x sh -c '. ./op-server.sh; set +e; prog=op-server; VERSION=v0.4.0
     running() { :; }; tailscale_state() { echo Running; }; proc_warning() { :; }; git_identity_check() { :; }
     orca_running() { echo "$O"; }; orca_latest() { echo "$L"; }; image_state() { echo "$I"; }; latest_release() { echo "$R"; }
-    pod() { echo "978c2014  laptop  paired 2026-11-20 08:38 UTC"; }; show_status' 2>&1
+    image_version() { case "${1:-$P}" in old) echo "0.4.0, built 2026-11-23" ;; *) echo "0.4.0, built 2026-11-30" ;; esac; }
+    pod() { case "$1" in inspect) echo old ;; image) echo "$P" ;; *) echo "978c2014  laptop  paired 2026-11-20 08:38 UTC" ;; esac; }; show_status' 2>&1
 }
 ok "status: all up to date" "$(run_status 1.4.285 1.4.285 current v0.4.0 | head -n 12)" "Server running on 127.0.0.1:6769, Tailscale: Running.
 
 Updates: everything up to date
   Orca      1.4.285, up to date
-  Image     up to date
+  Image     0.4.0, built 2026-11-23, up to date
   Script    v0.4.0, up to date
 
 Devices
@@ -1549,10 +1550,12 @@ Files
   Settings  $tmp/none, missing"
 ok "status: newer versions named in the heading" "$(run_status 1.4.241 1.4.285 newer v0.5.0 | sed -n '3,6p')" "Updates available: Orca, image, script
   Orca      1.4.241, 1.4.285 available: op-server orca-update
-  Image     a newer one is available, it may carry security updates: op-server update
+  Image     0.4.0, built 2026-11-23, a newer one is available, it may carry security updates: op-server update
   Script    v0.4.0, v0.5.0 available: op-server self-update"
 ok "status: says why the image is unknown" "$(run_status 1.4.285 1.4.285 'unknown no such host' v0.4.0 | grep Image)" \
-  "  Image     unknown, no such host"
+  "  Image     0.4.0, built 2026-11-23, could not check for a newer one: no such host"
+ok "status: an image pulled but not running yet" "$(run_status 1.4.285 1.4.285 current v0.4.0 new | sed -n '3p;5p')" "Updates available: image
+  Image     0.4.0, built 2026-11-23, a newer one is pulled (0.4.0, built 2026-11-30): op-server restart"
 ok "status: offline, nothing claimed" "$(run_status 1.4.241 '' 'unknown no such host' '' | sed -n 3p)" "Updates: none found, could not check: Orca, image, script"
 
 # rename still names a device, with a warning.

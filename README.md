@@ -174,7 +174,7 @@ Audio is off by default, so Orca reports no microphone (`NotFoundError`). To use
 op-client            # pulls a new image, unlocks the vault, starts Orca, restores everything on exit
 op-client login      # from a second terminal, first run only: Tailscale login
 op-client logout     # from a second terminal: Tailscale logout, for example to switch accounts
-op-client status     # Orca versions of the client and of the paired servers
+op-client status     # Orca versions of the client and of the paired servers, the image of the client
 op-client shell      # a shell in the vault while the client is closed
 op-client cleanup    # only after a crash or kill -9
 ```
@@ -188,7 +188,7 @@ op-client orca-update            # the latest release
 op-client orca-update 1.4.255    # a given version, also the way back
 ```
 
-`op-client status` shows which version the client runs and which is the latest. While the client runs, it also asks every paired server for its Orca version over Tailscale and prints the command that matches the client to it. The pairings live in the vault, so a closed client cannot reach the servers: start it, or run `op-server status` on the server.
+`op-client status` shows which version the client runs and which is the latest. While the client runs, it also asks every paired server for its Orca version over Tailscale and prints the command that matches the client to it. It also names the image, see [Updates](#updates). The pairings live in the vault, so a closed client cannot reach the servers: start it, or run `op-server status` on the server.
 
 A short container behind the same firewall downloads the release, checks its SHA-512 and extracts it, the host never runs the AppImage. The current and the previous version stay on disk. Orca's own update prompt cannot apply inside the container, use `orca-update` instead.
 
@@ -554,7 +554,7 @@ At boot the instances would start together and each pull a new image. So the uni
 | Internal targets | After a network change, by itself | `op-server refresh` after a change of `PODS_ALLOW`, see [Internal services](#internal-services) |
 | Host script | When a release is published | `op-server self-update`, changes nothing without a valid signature |
 
-`op-server status` starts with whether the server runs, then a heading that says in one line whether anything is newer: Orca, the image, such as the weekly rebuild with security updates, or the script. Below it one line each with the command that updates it, then the paired devices and where the instance keeps its settings, data and secrets. The checks only read from GitHub and the registry. Offline, the heading names what it could not check instead of claiming everything is up to date. When the image could not be checked, its line says why, for example that the rate limit of the registry is reached. Docker Hub counts anonymous requests per public IP address, so other machines and pulls behind the same address use up the same limit.
+`op-server status` starts with whether the server runs, then a heading that says in one line whether anything is newer: Orca, the image, such as the weekly rebuild with security updates, or the script. Below it one line each with the command that updates it, then the paired devices and where the instance keeps its settings, data and secrets. The checks only read from GitHub and the registry. The line of the image shows the release it was built from and the day of the build in UTC, for example `0.5.0, built 2026-12-30`. The weekly rebuild keeps the version and changes only the date. It describes the image the server runs: after `update` it says that a newer one is pulled and waits for a restart. Images published before the version was recorded, and local builds, show only the date. Offline, the heading names what it could not check instead of claiming everything is up to date. When the image could not be checked, its line says why, for example that the rate limit of the registry is reached. Docker Hub counts anonymous requests per public IP address, so other machines and pulls behind the same address use up the same limit.
 
 **From a script before v0.5.0.** The old script runs the first `self-update`, so it does not write the new units. Run `op-server units` once afterwards.
 
