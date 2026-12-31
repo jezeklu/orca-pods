@@ -9,7 +9,8 @@ on:
   release:
     types: [published]
   schedule:
-    - cron: "17 2 * * 1" # 03:17 CET, 04:17 CEST, done before 06:00 despite queue delays
+    # Meant to be done by Monday 06:00 Prague time. GitHub started these runs 6 to 15 hours late.
+    - cron: "17 12 * * 0" # Sunday 13:17 CET, 14:17 CEST
   workflow_dispatch:
 
 permissions:
