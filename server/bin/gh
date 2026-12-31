@@ -1,17 +1,55 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Lukáš Ježek <https://github.com/jezeklu>
-# Picks the token by the repository in use: --repo first, then the repository of gh repo <command>,
-# then origin, then default.token.
+# Picks the token by the repository in use: --repo first, then the repository of gh repo <command>
+# or the path of gh api, then origin, then default.token.
+
+# Owner of [HOST/]OWNER/REPO or a URL. A repository on another host gets default, its owner is not
+# the one on github.com. Prints nothing when the value names no repository.
+repo_owner() {
+  if [[ "$1" =~ ^([a-z+]+://)?([^/@]+@)?([^/:@]+)(:[0-9]+)?[:/]([^/]+)/[^/]+ ]]; then
+    case "${BASH_REMATCH[3],,}" in
+      github.com|www.github.com) echo "${BASH_REMATCH[5]}" ;;
+      *) echo default ;;
+    esac
+  elif [[ "$1" =~ ^([A-Za-z0-9-]+)/[^/]+/?$ ]]; then
+    echo "${BASH_REMATCH[1]}"
+  fi
+}
+
+# Owner in the path of gh api, the first argument that is neither an option nor its value.
+# A placeholder such as repos/{owner}/{repo} does not match, gh fills it from origin.
+api_owner() {
+  local host=github.com path=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --hostname) host=${2:-}; shift ;;
+      --hostname=*) host=${1#*=} ;;
+      -X|--method|-F|--field|-f|--raw-field|-H|--header|-p|--preview|-q|--jq|-t|--template|--input|--cache) shift ;;
+      -*) ;;
+      *) [ -n "$path" ] || path=$1 ;;
+    esac
+    shift
+  done
+  if [ "${host,,}" != github.com ]; then
+    echo default
+  elif [[ "$path" =~ ^(https://api\.github\.com)?/?repos/([A-Za-z0-9-]+)/[^/]+ ]]; then
+    echo "${BASH_REMATCH[2]}"
+  fi
+}
+
 owner=""
 prev=""
 for arg in "$@"; do
-  case "$prev" in -R|--repo) owner=${arg%%/*} ;; esac
-  case "$arg" in --repo=*) owner=${arg#--repo=}; owner=${owner%%/*} ;; esac
+  case "$prev" in -R|--repo) owner=$(repo_owner "$arg") ;; esac
+  case "$arg" in --repo=*) owner=$(repo_owner "${arg#--repo=}") ;; esac
   prev=$arg
 done
-if [ -z "$owner" ] && [ "${1:-}" = repo ] && [[ "${3:-}" =~ ^(https://github\.com/)?([A-Za-z0-9-]+)/[A-Za-z0-9._-]+ ]]; then
-  owner=${BASH_REMATCH[2]}
+if [ -z "$owner" ]; then
+  case "${1:-}" in
+    repo) owner=$(repo_owner "${3:-}") ;;
+    api) owner=$(api_owner "${@:2}") ;;
+  esac
 fi
 if [ -z "$owner" ]; then
   url=$(git remote get-url origin 2>/dev/null || true)

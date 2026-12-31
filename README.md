@@ -383,7 +383,7 @@ Skills live in the container home, `/home/dev/.agents/skills` and the folders of
 
 ### Git and GitHub
 
-Git and `gh` in the container pick a token by the repository owner from `$PODS_SECRETS_DIR/github/<owner>.token`, owner in lowercase. `gh` falls back to `default.token` when the owner is unknown, git never does. Commits are unsigned and SSH remotes are rewritten to HTTPS.
+Git and `gh` in the container pick a token by the repository owner from `$PODS_SECRETS_DIR/github/<owner>.token`, owner in lowercase. `gh` takes the owner from `--repo`, the argument of `gh repo` or a `repos/<owner>/<repo>` path of `gh api`, then from `origin`. `gh` falls back to `default.token` when the owner is unknown, has no token or is on another host, git never does. Commits are unsigned and SSH remotes are rewritten to HTTPS.
 
 **Git settings.** Your git config is not mounted into the server. `op-server install` asks section by section which settings of your global git config (`~/.gitconfig` and `~/.config/git/config`, includes are not followed) to copy into `/home/dev/.gitconfig` in the container:
 

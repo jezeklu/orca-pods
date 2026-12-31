@@ -154,8 +154,31 @@ sed 's#/usr/bin/gh#/tmp/fake-gh#' "$(command -v gh)" >/tmp/gh-test
 [ "$(bash /tmp/gh-test pr list -R someone-else/x)" = token-default ] || fail "gh unknown owner"
 [ "$(bash /tmp/gh-test repo view example-user/x)" = token-user ] || fail "gh repo view owner/name"
 [ "$(bash /tmp/gh-test repo clone https://github.com/Example-User/x.git)" = token-user ] || fail "gh repo clone URL"
+# origin belongs to example-org, so token-user can come only from the arguments.
+for repo in example-user/x github.com/example-user/x https://github.com/example-user/x https://github.com/Example-User/x.git \
+  GitHub.com/example-user/x git@github.com:example-user/x.git; do
+  [ "$(bash /tmp/gh-test pr merge 1 --repo "$repo")" = token-user ] || fail "gh by --repo $repo"
+  [ "$(bash /tmp/gh-test pr merge 1 "--repo=$repo")" = token-user ] || fail "gh by --repo=$repo"
+  [ "$(bash /tmp/gh-test pr merge 1 -R "$repo")" = token-user ] || fail "gh by -R $repo"
+  [ "$(bash /tmp/gh-test repo view "$repo")" = token-user ] || fail "gh repo view $repo"
+done
+for repo in ghe.example.com/example-user/x https://ghe.example.com/example-user/x git@ghe.example.com:example-user/x.git \
+  https://github.com.example.com/example-user/x; do
+  [ "$(bash /tmp/gh-test pr list --repo "$repo")" = token-default ] || fail "gh by the owner on another host, --repo $repo"
+  [ "$(bash /tmp/gh-test repo view "$repo")" = token-default ] || fail "gh by the owner on another host, repo view $repo"
+done
+[ "$(bash /tmp/gh-test api 'repos/{owner}/{repo}/pulls')" = token-org ] || fail "gh api with placeholders by origin"
+[ "$(bash /tmp/gh-test api graphql -f query=x)" = token-org ] || fail "gh api without a repository by origin"
 cd /tmp
 [ "$(bash /tmp/gh-test pr list)" = token-default ] || fail "gh default"
+[ "$(bash /tmp/gh-test pr merge 1 --repo github.com/example-user/x)" = token-user ] || fail "gh by --repo outside a repository"
+for path in repos/example-user/x/pulls/1 /repos/Example-User/x https://api.github.com/repos/example-user/x; do
+  [ "$(bash /tmp/gh-test api "$path")" = token-user ] || fail "gh api $path"
+  [ "$(bash /tmp/gh-test api --hostname github.com -X PUT "$path" -f a=b)" = token-user ] || fail "gh api --hostname github.com $path"
+  [ "$(bash /tmp/gh-test api --hostname ghe.example.com "$path")" = token-default ] || fail "gh api by the owner on another host, $path"
+done
+[ "$(bash /tmp/gh-test api --input repos/example-org/x.json repos/example-user/x/pulls)" = token-user ] || fail "gh api took the value of an option for the path"
+[ "$(bash /tmp/gh-test api user)" = token-default ] || fail "gh api without a repository"
 pass "gh picks the token"
 # glab: the token of the host of origin or of GITLAB_HOST, the host goes along.
 printf '#!/bin/sh\necho "$GITLAB_HOST $GITLAB_TOKEN"\n' >/tmp/fake-glab
