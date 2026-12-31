@@ -151,6 +151,8 @@ show_status() {
     echo "The client is not running."
     closed_client_net
     orca_line "$installed" "$(release version 2>/dev/null || true)"
+    image_now=$(image_version)
+    echo "Image: ${image_now:-unknown}."
     release_line "$(latest_release || true)"
     echo "Servers: their pairings are in the vault, start the client or run op-server status on the server."
     return 0
@@ -159,6 +161,8 @@ show_status() {
   echo "The client is running."
   echo "Tailscale: $(tailscale_state || true)"
   orca_line "$installed" "$(pod exec orca-pods-client orca-release version 2>/dev/null || true)"
+  image_now=$(image_version)
+  echo "Image: ${image_now:-unknown}."
   release_line "$(latest_release || true)"
   servers=$(paired_servers || true)
   [ -n "$servers" ] || { echo "Servers: none paired."; return 0; }
@@ -338,11 +342,12 @@ While the client runs, from a second terminal
   login               Log the client in to Tailscale as orca-pods-$INSTANCE.
   logout              Log the client out of Tailscale, for example to switch
                       accounts. Then run login again.
-  status              Orca versions of the client and of the paired servers.
+  status              Orca versions of the client and of the paired servers,
+                      and which image the client has.
 
 While the client is closed
-  status              Orca version of the client and whether a newer release of
-                      this script is available.
+  status              Orca version and image of the client and whether a newer
+                      release of this script is available.
   self-update         Replace this script with the latest release, only when its
                       signature matches allowed_signers next to the settings.
   orca-update [VER]   Switch to the latest or the given Orca, for example the

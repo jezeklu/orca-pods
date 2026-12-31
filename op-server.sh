@@ -1124,12 +1124,20 @@ show_status() {
     orca_line="$now, $latest available: $prog orca-update"; newer="$newer, Orca"
   fi
 
+  # The running server may still use an older image than the one update pulled.
   image=$(image_state)
+  image_used=$(pod inspect -f '{{.Image}}' orca-pods-server 2>/dev/null || true)
+  image_now=$(image_version "$image_used")
+  if [ "$image" != newer ] && [ -n "$image_used" ] && [ "$image_used" != "$(pod image inspect -f '{{.Id}}' orca-pods 2>/dev/null)" ]; then
+    image=pulled
+  fi
   case "$image" in
     current) image_line="up to date" ;;
+    pulled) image_line="a newer one is pulled ($(image_version)): $prog restart"; newer="$newer, image" ;;
     newer) image_line="a newer one is available, it may carry security updates: $prog update"; newer="$newer, image" ;;
-    *) image_line="unknown, ${image#unknown }"; unknown="$unknown, image" ;;
+    *) image_line="could not check for a newer one: ${image#unknown }"; unknown="$unknown, image" ;;
   esac
+  image_line="${image_now:+$image_now, }$image_line"
 
   release=$(latest_release || true)
   if [ "$VERSION" = dev ]; then

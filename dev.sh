@@ -150,12 +150,12 @@ run_tests() {
   status=$(show_status 2>&1)
   teardown >/dev/null
   case "$status" in
-    *"Orca: 1.4.241, "*" available. "*"Servers: none paired."*) echo "OK    status of a running client" ;;
+    *"Orca: 1.4.241, "*" available. "*"Image: "*"built 20"*"Servers: none paired."*) echo "OK    status of a running client" ;;
     *) echo "FAIL  status of a running client: $status"; FAILS=$((FAILS + 1)) ;;
   esac
   status=$( (show_status) 2>&1)
   case "$status" in
-    *"not running"*"Orca: 1.4.241, "*" available. "*"op-server status"*) echo "OK    status of a closed client" ;;
+    *"not running"*"Orca: 1.4.241, "*" available. "*"Image: "*"built 20"*"op-server status"*) echo "OK    status of a closed client" ;;
     *) echo "FAIL  status of a closed client: $status"; FAILS=$((FAILS + 1)) ;;
   esac
   if (orca_update 1.4.241) >/dev/null 2>&1 && [ ! -e "$RUNROOT" ]; then echo "OK    orca-update of a closed client"
