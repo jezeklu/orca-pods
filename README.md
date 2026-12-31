@@ -646,7 +646,7 @@ One version covers both roles and both images. `.github/workflows/release.yml` d
 | A tag `vX.Y.Z` is pushed | Every test of `tests.yml`, about an hour. Only when they pass, `op-client` and `op-server` are built into a draft release. Both images are built and smoke-tested. Nothing is published. |
 | The maintainer runs `./sign-release.sh path/to/release-key` on the checked-out tag | The key must have the fingerprint under [Release signing](#release-signing). The local build must match the files of the draft byte for byte. Both scripts are signed and each signature is checked as `self-update` checks it. Only then are the signatures uploaded and the release published. |
 | The release is published | Both images are built from its tag and pushed. |
-| Every Monday | Both images are rebuilt from the latest published release and pushed, which picks up Debian security updates. No new release, nothing to sign. |
+| Every Sunday, ready by Monday morning in most weeks | Both images are rebuilt from the latest published release and pushed, which picks up Debian security updates. No new release, nothing to sign. |
 
 The images go to Docker Hub as `client-latest`, `client-X.Y.Z` and `client-YYYYMMDD`, and the same with `server`. Every push moves `client-latest` and `client-X.Y.Z` to the new build, `client-YYYYMMDD` keeps the build of that day.
 
